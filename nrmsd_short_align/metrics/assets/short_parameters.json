@@ -1,0 +1,23 @@
+{
+  "amplitude_A": 1.4959751205645886,
+  "knot_values_relative_log_scale": [
+    0.0,
+    0.5537629902487027,
+    0.9231184752513446,
+    1.298058644544779,
+    1.6639776831669373
+  ],
+  "knots_log_length_minus_one": [
+    1.0986122886681096,
+    1.6184726740880686,
+    2.138333059508027,
+    2.6581934449279863,
+    3.1780538303479453
+  ],
+  "length_range": [
+    4,
+    25
+  ],
+  "schema": "pepclust-rmsd-short-parameters-v1",
+  "selected_model": "spline"
+}

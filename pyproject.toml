@@ -1,0 +1,60 @@
+[build-system]
+requires = [
+  'scikit-build-core>=1.0',
+  'pybind11>=2.10',
+]
+build-backend = 'scikit_build_core.build'
+
+[project]
+name = 'nrmsd-short-align'
+version = '0.1.0'
+description = 'RMSD, nRMSD-short, and ordered/gapless short-chain alignment'
+readme = 'README.md'
+requires-python = '>=3.10'
+license = 'Apache-2.0'
+license-files = ['LICENSE']
+keywords = ['structural-biology', 'rmsd', 'protein-alignment', 'peptide-alignment']
+classifiers = [
+  'Development Status :: 4 - Beta',
+  'Intended Audience :: Science/Research',
+  'Programming Language :: C++',
+  'Programming Language :: Python :: 3',
+  'Programming Language :: Python :: 3.10',
+  'Programming Language :: Python :: 3.11',
+  'Programming Language :: Python :: 3.12',
+  'Programming Language :: Python :: 3.13',
+  'Programming Language :: Python :: 3.14',
+  'Programming Language :: Python :: 3.15',
+  'Topic :: Scientific/Engineering',
+]
+dependencies = [
+  'numpy>=1.24',
+  'scipy',
+]
+
+[project.urls]
+Documentation = 'https://github.com/Moloch0/nRMSD-short-align#readme'
+Issues = 'https://github.com/Moloch0/nRMSD-short-align/issues'
+Repository = 'https://github.com/Moloch0/nRMSD-short-align'
+
+[tool.scikit-build]
+minimum-version = 'build-system.requires'
+build-dir = 'build/scikit/{wheel_tag}/{build_type}'
+wheel.packages = ['nrmsd_short_align']
+wheel.exclude = ['nrmsd_short_align/_native_src/**']
+cmake.build-type = 'RelWithDebInfo'
+cmake.define.NRMSD_OPTIMIZATION_LEVEL = '1'
+sdist.inclusion-mode = 'explicit'
+sdist.include = [
+  'pyproject.toml',
+  'LICENSE',
+  'CMakeLists.txt',
+  'CMakePresets.json',
+  'README.md',
+  'nrmsd_short_align/**',
+]
+sdist.exclude = [
+  'build/**',
+  'nrmsd_short_align/**/*.so',
+  'nrmsd_short_align/**/__pycache__/**',
+]
