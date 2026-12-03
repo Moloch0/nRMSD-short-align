@@ -89,7 +89,7 @@ GaplessCorrespondenceState contract_gapless_state(
     int match_limit,
     const GaplessCorrespondenceState& source
 ) {
-    const GaplessFixedTransformResult fixed = fixed_transform_gapless(
+    const GaplessCorrespondenceSelection fixed = select_gapless_correspondence_at_pose(
         query,
         target,
         query_length,
@@ -144,7 +144,7 @@ std::uint64_t encode_gapless_correspondence(
         | static_cast<std::uint64_t>(matched_length);
 }
 
-GaplessFixedTransformResult fixed_transform_gapless(
+GaplessCorrespondenceSelection select_gapless_correspondence_at_pose(
     const Scalar* query,
     const Scalar* target,
     int query_length,
@@ -192,7 +192,7 @@ GaplessFixedTransformResult fixed_transform_gapless(
         }
     }
 
-    GaplessFixedTransformResult best;
+    GaplessCorrespondenceSelection best;
     double best_objective = std::numeric_limits<double>::infinity();
     int best_length = -1;
     for (int query_start = 0; query_start < query_length; ++query_start) {
@@ -243,7 +243,7 @@ GaplessFixedTransformResult fixed_transform_gapless(
         }
     }
     if (best_length < 0) {
-        throw std::runtime_error("gapless fixed-pose search produced no result");
+        throw std::runtime_error("gapless correspondence selection produced no result");
     }
     return best;
 }
@@ -278,12 +278,22 @@ ApproximatePairOutput evaluate_gapless_approximate_pose_candidates(
     double density_width,
     int correspondence_budget,
     int refinement_iterations,
+    bool diagnostics_enabled,
     SpectralApproxWorkspace& workspace
 ) {
     if (workspace.candidates.empty()) {
         throw std::runtime_error("pose generator produced no candidates");
     }
-    const auto started = std::chrono::steady_clock::now();
+    using Clock = std::chrono::steady_clock;
+    const auto diagnostic_now = [diagnostics_enabled]() {
+        return diagnostics_enabled ? Clock::now() : Clock::time_point{};
+    };
+    const auto elapsed = [diagnostics_enabled](Clock::time_point started) {
+        return diagnostics_enabled
+            ? std::chrono::duration<double>(Clock::now() - started).count()
+            : 0.0;
+    };
+    const auto started = diagnostic_now();
     if (ranking_mode == PoseRankingMode::Density) {
         rank_spectral_pose_density(
             workspace.candidates,
@@ -331,16 +341,14 @@ ApproximatePairOutput evaluate_gapless_approximate_pose_candidates(
     ) {
         workspace.candidates.resize(static_cast<std::size_t>(pose_budget));
     }
-    const double pose_ranking_seconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - started
-    ).count();
+    const double pose_ranking_seconds = elapsed(started);
 
     std::vector<GaplessCorrespondenceState> active;
     std::vector<GaplessCorrespondenceState> converged;
     std::unordered_map<std::uint64_t, std::size_t> state_index;
     std::unordered_map<std::uint64_t, std::size_t> converged_index;
     active.reserve(workspace.candidates.size());
-    const auto first_search_started = std::chrono::steady_clock::now();
+    const auto first_alignment_started = diagnostic_now();
     for (const SpectralPoseCandidate& candidate : workspace.candidates) {
         GaplessCorrespondenceState source;
         source.pose = candidate.pose;
@@ -361,10 +369,10 @@ ApproximatePairOutput evaluate_gapless_approximate_pose_candidates(
             )
         );
     }
-    const int raw_unique_count = static_cast<int>(active.size());
-    const double first_search_seconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - first_search_started
-    ).count();
+    const int raw_unique_count = diagnostics_enabled
+        ? static_cast<int>(active.size())
+        : 0;
+    const double first_solve_seconds = elapsed(first_alignment_started);
 
     const auto apply_budget = [correspondence_budget](
         std::vector<GaplessCorrespondenceState>& states
@@ -378,10 +386,14 @@ ApproximatePairOutput evaluate_gapless_approximate_pose_candidates(
         }
     };
     apply_budget(active);
-    const int retained_count = static_cast<int>(active.size());
-    int dp_evaluations = static_cast<int>(workspace.candidates.size());
+    const int retained_count = diagnostics_enabled
+        ? static_cast<int>(active.size())
+        : 0;
+    int dp_evaluations = diagnostics_enabled
+        ? static_cast<int>(workspace.candidates.size())
+        : 0;
     int kabsch_evaluations = dp_evaluations;
-    const auto refinement_started = std::chrono::steady_clock::now();
+    const auto refinement_started = diagnostic_now();
     for (int iteration = 0;
          iteration < refinement_iterations && !active.empty();
          ++iteration) {
@@ -399,8 +411,10 @@ ApproximatePairOutput evaluate_gapless_approximate_pose_candidates(
                 match_limit,
                 state
             );
-            ++dp_evaluations;
-            ++kabsch_evaluations;
+            if (diagnostics_enabled) {
+                ++dp_evaluations;
+                ++kabsch_evaluations;
+            }
             if (next.code == state.code) {
                 merge_gapless_state(
                     converged, converged_index, std::move(next)
@@ -420,9 +434,7 @@ ApproximatePairOutput evaluate_gapless_approximate_pose_candidates(
     if (converged.empty()) {
         throw std::runtime_error("gapless refinement produced no result");
     }
-    const double refinement_seconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - refinement_started
-    ).count();
+    const double refinement_seconds = elapsed(refinement_started);
     const GaplessCorrespondenceState& best = *std::min_element(
         converged.begin(), converged.end(), gapless_final_better
     );
@@ -432,15 +444,21 @@ ApproximatePairOutput evaluate_gapless_approximate_pose_candidates(
     output.rmsd = best.rmsd;
     output.code = best.code;
     output.matched_length = best.matched_length;
-    output.raw_unique_count = raw_unique_count;
-    output.evaluated_pose_count = static_cast<int>(workspace.candidates.size());
-    output.retained_correspondence_count = retained_count;
-    output.converged_correspondence_count = static_cast<int>(converged.size());
-    output.refinement_dp_evaluations = dp_evaluations;
-    output.refinement_kabsch_evaluations = kabsch_evaluations;
-    output.pose_ranking_seconds = pose_ranking_seconds;
-    output.first_dp_seconds = first_search_seconds;
-    output.refinement_dp_seconds = refinement_seconds;
+    if (diagnostics_enabled) {
+        output.raw_unique_count = raw_unique_count;
+        output.evaluated_pose_count = static_cast<int>(
+            workspace.candidates.size()
+        );
+        output.retained_correspondence_count = retained_count;
+        output.converged_correspondence_count = static_cast<int>(
+            converged.size()
+        );
+        output.refinement_dp_evaluations = dp_evaluations;
+        output.refinement_kabsch_evaluations = kabsch_evaluations;
+        output.pose_ranking_seconds = pose_ranking_seconds;
+        output.first_dp_seconds = first_solve_seconds;
+        output.refinement_dp_seconds = refinement_seconds;
+    }
     return output;
 }
 

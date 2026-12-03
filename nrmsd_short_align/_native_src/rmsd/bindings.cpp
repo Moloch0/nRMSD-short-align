@@ -15,24 +15,26 @@ PYBIND11_MODULE(rmsd, module) {
         py::arg("num_threads")
     );
     module.def(
-        "compute_aligned_distances_batch",
-        &compute_aligned_distances_batch,
-        py::arg("coords_a"),
-        py::arg("coords_b"),
-        py::arg("num_threads") = 0
-    );
-    module.def(
         "compute_details_batch",
         &compute_details_batch,
         py::arg("coords_a"),
         py::arg("coords_b"),
-        py::arg("num_threads") = 0
+        py::arg("num_threads") =
+            nrmsd_short_align::native_common::default_requested_threads
     );
-    module.def("max_threads", &available_threads);
-    module.attr("DTYPE_CONTRACT_VERSION") = kDtypeContractVersion;
+    module.def(
+        "compute_details_ragged",
+        &compute_details_ragged,
+        py::arg("coords_a"),
+        py::arg("coords_b"),
+        py::arg("offsets"),
+        py::arg("num_threads") =
+            nrmsd_short_align::native_common::default_requested_threads
+    );
+    module.def("openmp_max_threads", &openmp_max_threads);
+    module.attr("DTYPE_CONTRACT_VERSION") =
+        nrmsd_short_align::native_common::dtype_contract_version;
     module.attr("RMSD_API_VERSION") = kRmsdApiVersion;
-    module.attr("RMSD_DTYPE_NAME") = py::dtype::of<RmsdScalar>().attr("name");
-    module.attr("RMSD_DTYPE_ITEMSIZE") = sizeof(RmsdScalar);
 #ifdef _OPENMP
     module.attr("OPENMP_ENABLED") = true;
 #else

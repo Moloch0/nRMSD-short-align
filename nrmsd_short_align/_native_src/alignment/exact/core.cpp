@@ -6,26 +6,6 @@ namespace kernels {
 namespace alignment {
 namespace exact {
 
-int available_threads() {
-#ifdef _OPENMP
-    return omp_get_max_threads();
-#else
-    return 1;
-#endif
-}
-
-int resolve_threads(int requested, py::ssize_t work_items) {
-    if (requested < 0) {
-        throw std::invalid_argument("num_threads must be non-negative");
-    }
-    const int maximum = available_threads();
-    const int selected = requested == 0 ? std::min(maximum, 48) : std::min(requested, maximum);
-    return std::max(
-        1,
-        std::min(selected, static_cast<int>(std::max<py::ssize_t>(work_items, 1)))
-    );
-}
-
 void validate_group_shape(const CoordinateArray& coordinates) {
     if (coordinates.ndim() != 3 || coordinates.shape(2) != 3) {
         throw std::invalid_argument("coordinates must have shape (count, length, 3)");
@@ -200,12 +180,7 @@ bool prefix_spectral_prunes(
     const ScreeningMoments& moments,
     double sse_budget,
     const std::array<float, 9>& feasible_rotation,
-    const std::array<float, 9>& secondary_rotation,
-    bool& ran_jacobi,
-    bool& skipped_by_rotation,
-    bool& skipped_by_secondary_rotation,
-    bool& pruned_by_algebraic_bound,
-    bool& used_second_sweep
+    const std::array<float, 9>& secondary_rotation
 ) {
     const double centered_energy = moments.query_centered_squared
         + moments.target_centered_squared;
@@ -216,17 +191,11 @@ bool prefix_spectral_prunes(
         feasible_trace += feasible_rotation[index] * covariance;
         secondary_trace += secondary_rotation[index] * covariance;
     }
-    ran_jacobi = false;
-    skipped_by_rotation = false;
-    skipped_by_secondary_rotation = false;
-    pruned_by_algebraic_bound = false;
-    used_second_sweep = false;
     const double feasible_sse = std::max(
         0.0,
         centered_energy - 2.0 * feasible_trace
     );
     if (feasible_sse <= sse_budget) {
-        skipped_by_rotation = true;
         return false;
     }
     const double secondary_sse = std::max(
@@ -234,12 +203,9 @@ bool prefix_spectral_prunes(
         centered_energy - 2.0 * secondary_trace
     );
     if (secondary_sse <= sse_budget) {
-        skipped_by_secondary_rotation = true;
         return false;
     }
-    const bool prunes = davenport_threshold_prunes(moments, sse_budget);
-    pruned_by_algebraic_bound = prunes;
-    return prunes;
+    return davenport_threshold_prunes(moments, sse_budget);
 }
 
 Alignment fit_correspondence(

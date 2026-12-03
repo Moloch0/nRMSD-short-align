@@ -1,4 +1,4 @@
-#include "search.hpp"
+#include "solver.hpp"
 
 namespace nrmsd_short_align {
 namespace kernels {
@@ -6,7 +6,7 @@ namespace alignment {
 namespace exact {
 
 
-void ExactSearchWorkspace::prepare(int query_length, int target_length) {
+void ExactAlignmentWorkspace::prepare(int query_length, int target_length) {
     const std::size_t pair_count
         = static_cast<std::size_t>(query_length) * target_length;
     const int maximum_matches = std::min(query_length, target_length);
@@ -56,7 +56,7 @@ void ExactSearchWorkspace::prepare(int query_length, int target_length) {
     );
 }
 
-ExactSearch::ExactSearch(
+ExactAlignmentSolver::ExactAlignmentSolver(
     const float* query,
     const float* target,
     int query_length,
@@ -105,24 +105,9 @@ ExactSearch::ExactSearch(
     prepare_distances(query_, query_length_, query_distances_);
     prepare_distances(target_, target_length_, target_distances_);
     refresh_ordering_costs();
-    const std::size_t depth_count
-        = static_cast<std::size_t>(maximum_matches_ + 1);
-    statistics_.candidate_visits_by_remaining.resize(depth_count);
-    statistics_.subset_prunes_by_remaining.resize(depth_count);
-    statistics_.relaxation_calls_by_remaining.resize(depth_count);
-    statistics_.relaxation_cells_by_remaining.resize(depth_count);
-    statistics_.relaxation_prunes_by_remaining.resize(depth_count);
-    statistics_.relaxation_requested_planes_by_remaining.resize(depth_count);
-    statistics_.relaxation_executed_planes_by_remaining.resize(depth_count);
-    statistics_.extend_cells_by_remaining.resize(depth_count);
-    statistics_.prefix_kabsch_calls_by_remaining.resize(depth_count);
-    statistics_.prefix_kabsch_prunes_by_remaining.resize(depth_count);
-    statistics_.candidate_count_histogram.resize(pair_count_ + 1);
-    statistics_.search_seconds_by_k.resize(depth_count);
-    statistics_.setup_seconds = elapsed_seconds();
 }
 
-std::pair<Alignment, SearchStatistics> ExactSearch::run() {
+std::pair<Alignment, AlignmentSearchState> ExactAlignmentSolver::run() {
     std::vector<int> lengths;
     lengths.reserve(
         static_cast<std::size_t>(maximum_matches_ - min_matches_ + 1)
@@ -143,7 +128,7 @@ std::pair<Alignment, SearchStatistics> ExactSearch::run() {
         }
     );
     for (const int target_length : lengths) {
-        if (!statistics_.complete) {
+        if (!state_.complete) {
             break;
         }
         target_matches_ = target_length;
@@ -160,9 +145,8 @@ std::pair<Alignment, SearchStatistics> ExactSearch::run() {
             = target_span_count * (target_span_count + 1) / 2;
         const std::uint64_t endpoint_pair_count
             = query_endpoint_count * target_endpoint_count;
-        const auto length_started = std::chrono::steady_clock::now();
         if (target_matches_ >= 2 && endpoint_pair_count <= 65536) {
-            search_anchored_endpoints();
+            explore_anchored_endpoints();
         } else {
             const float base_sse_budget = incumbent_sse_budget();
             std::fill_n(
@@ -171,31 +155,22 @@ std::pair<Alignment, SearchStatistics> ExactSearch::run() {
                 -base_sse_budget
             );
             set_materialized_cost_state(0);
-            search_prefix(0, 0, 0, 0.0F, base_sse_budget);
+            explore_prefix(0, 0, 0, 0.0F, base_sse_budget);
         }
-        statistics_.search_seconds_by_k[static_cast<std::size_t>(target_length)]
-            += std::chrono::duration<double>(
-                std::chrono::steady_clock::now() - length_started
-            ).count();
     }
-    statistics_.total_seconds = elapsed_seconds();
-    statistics_.seconds = std::max(
-        0.0,
-        statistics_.total_seconds - statistics_.setup_seconds
-    );
-    return {best_, statistics_};
+    return {best_, state_};
 }
 
 
-std::size_t ExactSearch::pair_index(int query, int target) const {
+std::size_t ExactAlignmentSolver::pair_index(int query, int target) const {
     return static_cast<std::size_t>(query) * target_length_ + target;
 }
 
-std::size_t ExactSearch::distance_index(int first, int second, int length) {
+std::size_t ExactAlignmentSolver::distance_index(int first, int second, int length) {
     return static_cast<std::size_t>(first) * length + second;
 }
 
-void ExactSearch::prepare_distances(
+void ExactAlignmentSolver::prepare_distances(
     const float* coordinates,
     int length,
     std::vector<float>& output
@@ -216,14 +191,14 @@ void ExactSearch::prepare_distances(
     }
 }
 
-const float* ExactSearch::distortion_row(int query, int target) {
+const float* ExactAlignmentSolver::distortion_row(int query, int target) {
     const std::size_t source_pair = pair_index(query, target);
     float* row = pairwise_distortion_.data() + source_pair * pair_count_;
     if (distortion_row_materialized_[source_pair]) {
         return row;
     }
     constexpr std::uint64_t lazy_row_limit = 16;
-    if (statistics_.distortion_rows_materialized >= lazy_row_limit) {
+    if (state_.distortion_rows_materialized >= lazy_row_limit) {
         for (int query_a = 0; query_a < query_length_; ++query_a) {
             for (int target_a = 0; target_a < target_length_; ++target_a) {
                 const std::size_t pair_a = pair_index(query_a, target_a);
@@ -246,10 +221,9 @@ const float* ExactSearch::distortion_row(int query, int target) {
                     }
                 }
                 distortion_row_materialized_[pair_a] = 1;
-                ++statistics_.distortion_rows_materialized;
+                ++state_.distortion_rows_materialized;
             }
         }
-        ++statistics_.distortion_full_materializations;
         return row;
     }
     for (int query_b = 0; query_b < query_length_; ++query_b) {
@@ -264,44 +238,44 @@ const float* ExactSearch::distortion_row(int query, int target) {
         }
     }
     distortion_row_materialized_[source_pair] = 1;
-    ++statistics_.distortion_rows_materialized;
+    ++state_.distortion_rows_materialized;
     return row;
 }
 
-double ExactSearch::elapsed_seconds() const {
+double ExactAlignmentSolver::elapsed_seconds() const {
     return std::chrono::duration<double>(
         std::chrono::steady_clock::now() - started_
     ).count();
 }
 
-bool ExactSearch::budget_available() {
-    if (max_nodes_ != 0 && statistics_.nodes >= max_nodes_) {
-        statistics_.complete = false;
+bool ExactAlignmentSolver::budget_available() {
+    if (max_nodes_ != 0 && state_.visited_nodes >= max_nodes_) {
+        state_.complete = false;
         return false;
     }
     if (
         max_seconds_ > 0.0
-        && (statistics_.nodes & 1023U) == 0U
+        && (state_.visited_nodes & 1023U) == 0U
         && elapsed_seconds() >= max_seconds_
     ) {
-        statistics_.complete = false;
+        state_.complete = false;
         return false;
     }
     return true;
 }
 
-const float* ExactSearch::prefix_costs(int depth) const {
+const float* ExactAlignmentSolver::prefix_costs(int depth) const {
     return prefix_candidate_costs_.data()
         + static_cast<std::size_t>(depth) * pair_count_;
 }
 
-const float* ExactSearch::checkpoint_costs(int depth) const {
+const float* ExactAlignmentSolver::checkpoint_costs(int depth) const {
     return prefix_costs(
         cost_checkpoint_depth_[static_cast<std::size_t>(depth)]
     );
 }
 
-const float* ExactSearch::pending_cost_row(int depth) {
+const float* ExactAlignmentSolver::pending_cost_row(int depth) {
     const int query = pending_cost_query_[static_cast<std::size_t>(depth)];
     if (query < 0) {
         return nullptr;
@@ -313,13 +287,13 @@ const float* ExactSearch::pending_cost_row(int depth) {
 }
 
 
-void ExactSearch::set_materialized_cost_state(int depth) {
+void ExactAlignmentSolver::set_materialized_cost_state(int depth) {
     cost_checkpoint_depth_[static_cast<std::size_t>(depth)] = depth;
     pending_cost_query_[static_cast<std::size_t>(depth)] = -1;
     pending_cost_target_[static_cast<std::size_t>(depth)] = -1;
 }
 
-void ExactSearch::set_virtual_cost_state(
+void ExactAlignmentSolver::set_virtual_cost_state(
     int parent_depth,
     int child_depth,
     int selected_query,
@@ -333,7 +307,7 @@ void ExactSearch::set_virtual_cost_state(
         = selected_target;
 }
 
-void ExactSearch::extend_prefix_costs_rectangle(
+void ExactAlignmentSolver::extend_prefix_costs_rectangle(
     int parent_depth,
     int child_depth,
     int selected_query,
@@ -341,23 +315,13 @@ void ExactSearch::extend_prefix_costs_rectangle(
     int begin_query,
     int begin_target,
     int end_query,
-    int end_target,
-    int remaining
+    int end_target
 ) {
     const float* parent = checkpoint_costs(parent_depth);
     const float* pending = pending_cost_row(parent_depth);
     float* child = prefix_candidate_costs_.data()
         + static_cast<std::size_t>(child_depth) * pair_count_;
     const float* distortion = distortion_row(selected_query, selected_target);
-    const std::uint64_t cells = static_cast<std::uint64_t>(
-        std::max(0, end_query - begin_query)
-    ) * static_cast<std::uint64_t>(
-        std::max(0, end_target - begin_target)
-    );
-    statistics_.extend_cells += cells;
-    statistics_.extend_cells_by_remaining[
-        static_cast<std::size_t>(remaining)
-    ] += cells;
     for (int future_query = begin_query; future_query < end_query; ++future_query) {
         for (int future_target = begin_target; future_target < end_target; ++future_target) {
             const std::size_t pair = pair_index(future_query, future_target);
@@ -367,29 +331,7 @@ void ExactSearch::extend_prefix_costs_rectangle(
     set_materialized_cost_state(child_depth);
 }
 
-void ExactSearch::extend_prefix_costs(
-    int parent_depth,
-    int child_depth,
-    int selected_query,
-    int selected_target,
-    int end_query,
-    int end_target,
-    int remaining
-) {
-    extend_prefix_costs_rectangle(
-        parent_depth,
-        child_depth,
-        selected_query,
-        selected_target,
-        selected_query + 1,
-        selected_target + 1,
-        end_query,
-        end_target,
-        remaining
-    );
-}
-
-void ExactSearch::refresh_ordering_costs() {
+void ExactAlignmentSolver::refresh_ordering_costs() {
     for (int i = 0; i < query_length_; ++i) {
         const float* x = query_ + i * 3;
         std::array<float, 3> aligned{};
@@ -434,18 +376,16 @@ void ExactSearch::refresh_ordering_costs() {
     }
 }
 
-void ExactSearch::order_candidates(
+void ExactAlignmentSolver::order_candidates(
     int depth,
     std::vector<Candidate>& candidates,
     const float* base_costs,
     const float* pending_costs
 ) {
     if (candidates.size() <= 1) {
-        ++statistics_.ordering_trivial;
         return;
     }
     if (candidates.size() <= 8) {
-        ++statistics_.ordering_insertion;
         for (std::size_t index = 1; index < candidates.size(); ++index) {
             Candidate value = candidates[index];
             std::size_t position = index;
@@ -460,7 +400,6 @@ void ExactSearch::order_candidates(
         }
         return;
     }
-    ++statistics_.ordering_bitset;
     auto& bits = candidate_rank_bits_[static_cast<std::size_t>(depth)];
     std::fill(bits.begin(), bits.end(), std::uint64_t{0});
     for (const Candidate& candidate : candidates) {
@@ -486,7 +425,7 @@ void ExactSearch::order_candidates(
     }
 }
 
-std::pair<Alignment, SearchStatistics> run_exact_search(
+std::pair<Alignment, AlignmentSearchState> solve_exact_alignment(
     const float* query,
     const float* target,
     int query_length,
@@ -495,11 +434,11 @@ std::pair<Alignment, SearchStatistics> run_exact_search(
     int min_matches,
     Alignment incumbent,
     std::array<float, 9> secondary_rotation,
-    ExactSearchWorkspace& workspace,
+    ExactAlignmentWorkspace& workspace,
     std::uint64_t max_nodes,
     double max_seconds
 ) {
-    ExactSearch search(
+    ExactAlignmentSolver solver(
         query,
         target,
         query_length,
@@ -512,7 +451,7 @@ std::pair<Alignment, SearchStatistics> run_exact_search(
         max_nodes,
         max_seconds
     );
-    return search.run();
+    return solver.run();
 }
 
 }  // namespace exact

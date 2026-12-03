@@ -1,4 +1,4 @@
-#include "search.hpp"
+#include "solver.hpp"
 
 namespace nrmsd_short_align {
 namespace kernels {
@@ -6,7 +6,7 @@ namespace alignment {
 namespace exact {
 
 template <bool HasPending, bool HasSelected>
-float ExactSearch::relaxation_kernel(
+float ExactAlignmentSolver::relaxation_kernel(
     const float* base_costs,
     const float* pending_costs,
     const float* selected_costs,
@@ -24,10 +24,6 @@ float ExactSearch::relaxation_kernel(
     const int columns = target_count + 1;
     float* previous = relaxation_previous_.data();
     float* current = relaxation_current_.data();
-    const std::size_t remaining = static_cast<std::size_t>(matches);
-    statistics_.relaxation_requested_planes_by_remaining[remaining]
-        += static_cast<std::uint64_t>(matches);
-
     const auto unary = [=](std::size_t pair) {
         float value = base_costs[pair];
         if constexpr (HasPending) {
@@ -41,12 +37,6 @@ float ExactSearch::relaxation_kernel(
 
     int maximum_i = query_count - (matches - 1);
     int maximum_j = target_count - (matches - 1);
-    const std::uint64_t first_cells
-        = static_cast<std::uint64_t>(maximum_i)
-        * static_cast<std::uint64_t>(maximum_j);
-    statistics_.relaxation_cells += first_cells;
-    statistics_.relaxation_cells_by_remaining[remaining] += first_cells;
-    ++statistics_.relaxation_executed_planes_by_remaining[remaining];
     std::fill_n(current, static_cast<std::size_t>(maximum_j + 1), infinity);
     for (int local_i = 1; local_i <= maximum_i; ++local_i) {
         float* current_row
@@ -87,13 +77,6 @@ float ExactSearch::relaxation_kernel(
         ) + threshold_tolerance;
         maximum_i = query_count - (matches - selected);
         maximum_j = target_count - (matches - selected);
-        const std::uint64_t cells
-            = static_cast<std::uint64_t>(maximum_i - selected + 1)
-            * static_cast<std::uint64_t>(maximum_j - selected + 1);
-        statistics_.relaxation_cells += cells;
-        statistics_.relaxation_cells_by_remaining[remaining] += cells;
-        ++statistics_.relaxation_executed_planes_by_remaining[remaining];
-
         float* sentinel_row = current
             + static_cast<std::size_t>(selected - 1) * columns;
         std::fill(
@@ -137,7 +120,7 @@ float ExactSearch::relaxation_kernel(
 
 
 template <bool HasPending, bool HasSelected>
-float ExactSearch::gap_state_relaxation_kernel(
+float ExactAlignmentSolver::gap_state_relaxation_kernel(
     const float* base_costs,
     const float* pending_costs,
     const float* selected_costs,
@@ -157,10 +140,6 @@ float ExactSearch::gap_state_relaxation_kernel(
     const int columns = target_gap + 1;
     float* previous = relaxation_previous_.data();
     float* current = relaxation_current_.data();
-    const std::size_t remaining = static_cast<std::size_t>(matches);
-    statistics_.relaxation_requested_planes_by_remaining[remaining]
-        += static_cast<std::uint64_t>(matches);
-
     const auto unary = [=](std::size_t pair) {
         float value = base_costs[pair];
         if constexpr (HasPending) {
@@ -172,18 +151,12 @@ float ExactSearch::gap_state_relaxation_kernel(
         return value;
     };
 
-    const std::uint64_t cells
-        = static_cast<std::uint64_t>(query_gap + 1)
-        * static_cast<std::uint64_t>(target_gap + 1);
     for (int selected = 0; selected < matches; ++selected) {
         const float plane_limit = rebased_threshold(
             remaining_slack,
             fixed_count + selected + 1,
             base_sse_budget
         ) + threshold_tolerance;
-        statistics_.relaxation_cells += cells;
-        statistics_.relaxation_cells_by_remaining[remaining] += cells;
-        ++statistics_.relaxation_executed_planes_by_remaining[remaining];
         for (int query_gap_used = 0;
              query_gap_used <= query_gap;
              ++query_gap_used) {
@@ -225,7 +198,7 @@ float ExactSearch::gap_state_relaxation_kernel(
 
 
 template <bool HasPending, bool HasSelected>
-float ExactSearch::selected_relaxation_kernel(
+float ExactAlignmentSolver::selected_relaxation_kernel(
     const float* base_costs,
     const float* pending_costs,
     const float* selected_costs,
@@ -271,7 +244,7 @@ float ExactSearch::selected_relaxation_kernel(
     );
 }
 
-float ExactSearch::future_relaxation(
+float ExactAlignmentSolver::future_relaxation(
     int depth,
     int next_query,
     int next_target,
@@ -291,8 +264,6 @@ float ExactSearch::future_relaxation(
     }
     const float* candidate_costs = checkpoint_costs(depth);
     const float* pending_costs = pending_cost_row(depth);
-    ++statistics_.relaxation_calls;
-    ++statistics_.relaxation_calls_by_remaining[static_cast<std::size_t>(matches)];
     const float threshold_tolerance = tolerance(std::max({
         base_sse_budget,
         incumbent_sse_budget(),
@@ -330,7 +301,7 @@ float ExactSearch::future_relaxation(
     );
 }
 
-bool ExactSearch::future_bound_prunes(
+bool ExactAlignmentSolver::future_bound_prunes(
     int depth,
     int next_query,
     int next_target,
@@ -361,17 +332,12 @@ bool ExactSearch::future_bound_prunes(
         base_sse_budget
     );
     if (relaxed > final_threshold + threshold_tolerance) {
-        ++statistics_.bound_prunes;
-        ++statistics_.relaxation_prunes;
-        ++statistics_.relaxation_prunes_by_remaining[
-            static_cast<std::size_t>(target_matches_ - depth)
-        ];
         return true;
     }
     return false;
 }
 
-bool ExactSearch::extend_and_future_bound_prunes_rectangle(
+bool ExactAlignmentSolver::extend_and_future_bound_prunes_rectangle(
     int parent_depth,
     int child_depth,
     int selected_query,
@@ -389,10 +355,6 @@ bool ExactSearch::extend_and_future_bound_prunes_rectangle(
     if (query_count < matches || target_count < matches) {
         return true;
     }
-    ++statistics_.relaxation_calls;
-    ++statistics_.relaxation_calls_by_remaining[
-        static_cast<std::size_t>(matches)
-    ];
     const float* parent = checkpoint_costs(parent_depth);
     const float* pending = pending_cost_row(parent_depth);
     const float* distortion = distortion_row(selected_query, selected_target);
@@ -437,11 +399,6 @@ bool ExactSearch::extend_and_future_bound_prunes_rectangle(
             threshold_tolerance
         );
     if (relaxed > final_threshold + threshold_tolerance) {
-        ++statistics_.bound_prunes;
-        ++statistics_.relaxation_prunes;
-        ++statistics_.relaxation_prunes_by_remaining[
-            static_cast<std::size_t>(matches)
-        ];
         return true;
     }
     if (pending == nullptr) {
@@ -460,14 +417,13 @@ bool ExactSearch::extend_and_future_bound_prunes_rectangle(
             next_query,
             next_target,
             end_query,
-            end_target,
-            matches
+            end_target
         );
     }
     return false;
 }
 
-bool ExactSearch::extend_and_future_bound_prunes(
+bool ExactAlignmentSolver::extend_and_future_bound_prunes(
     int parent_depth,
     int child_depth,
     int selected_query,

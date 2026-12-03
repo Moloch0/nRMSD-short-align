@@ -451,7 +451,9 @@ ApproximatePairOutput evaluate_approximate_pose_candidates(
     add_elapsed(raw_kabsch_seconds, phase_started);
 
     phase_started = diagnostic_now();
-    const int raw_unique = static_cast<int>(workspace.states.size());
+    const int raw_unique = diagnostics_enabled
+        ? static_cast<int>(workspace.states.size())
+        : 0;
     if (
         correspondence_budget > 0
         && static_cast<int>(workspace.states.size()) > correspondence_budget
@@ -567,10 +569,10 @@ ApproximatePairOutput evaluate_approximate_pose_candidates(
                 match_limit,
                 workspace
             );
-            refinement_dp_evaluations += static_cast<int>(
-                workspace.poses.size()
-            );
             if (diagnostics_enabled) {
+                refinement_dp_evaluations += static_cast<int>(
+                    workspace.poses.size()
+                );
                 refinement_dp_by_round[iteration] = static_cast<std::uint16_t>(
                     workspace.poses.size()
                 );
@@ -684,8 +686,8 @@ ApproximatePairOutput evaluate_approximate_pose_candidates(
                     workspace.fit_poses.data()
                 );
                 add_elapsed(refinement_kabsch_seconds, phase_started);
-                refinement_kabsch_evaluations += fit_count;
                 if (diagnostics_enabled) {
+                    refinement_kabsch_evaluations += fit_count;
                     refinement_kabsch_by_round[iteration] =
                         static_cast<std::uint16_t>(fit_count);
                 }
@@ -728,8 +730,8 @@ ApproximatePairOutput evaluate_approximate_pose_candidates(
                     true
                 );
                 add_elapsed(refinement_kabsch_seconds, phase_started);
-                ++refinement_kabsch_evaluations;
                 if (diagnostics_enabled) {
+                    ++refinement_kabsch_evaluations;
                     ++refinement_kabsch_by_round[iteration];
                 }
             }
@@ -853,7 +855,9 @@ ApproximatePairOutput evaluate_approximate_pose_candidates(
     }
 
     phase_started = diagnostic_now();
-    const int converged_count = static_cast<int>(workspace.converged.size());
+    const int converged_count = diagnostics_enabled
+        ? static_cast<int>(workspace.converged.size())
+        : 0;
     for (ApproximateCorrespondenceState& state : workspace.retained) {
         merge_state(
             workspace.converged,
@@ -896,21 +900,26 @@ ApproximatePairOutput evaluate_approximate_pose_candidates(
     output.rmsd = best->rmsd;
     output.code = best->code;
     output.matched_length = best->matched_length;
-    output.raw_unique_count = raw_unique;
-    output.evaluated_pose_count = static_cast<int>(workspace.candidates.size());
-    output.retained_correspondence_count =
-        static_cast<int>(workspace.retained.size());
-    output.converged_correspondence_count = converged_count;
-    output.refinement_dp_evaluations = refinement_dp_evaluations;
-    output.refinement_kabsch_evaluations = refinement_kabsch_evaluations;
-    output.pose_ranking_seconds = pose_ranking_seconds;
-    output.first_dp_seconds = first_dp_seconds;
-    output.raw_quotient_seconds = raw_quotient_seconds;
-    output.raw_kabsch_seconds = raw_kabsch_seconds;
-    output.refinement_bookkeeping_seconds = refinement_bookkeeping_seconds;
-    output.refinement_dp_seconds = refinement_dp_seconds;
-    output.refinement_kabsch_seconds = refinement_kabsch_seconds;
-    output.final_selection_seconds = final_selection_seconds;
+    if (diagnostics_enabled) {
+        output.raw_unique_count = raw_unique;
+        output.evaluated_pose_count = static_cast<int>(
+            workspace.candidates.size()
+        );
+        output.retained_correspondence_count = static_cast<int>(
+            workspace.retained.size()
+        );
+        output.converged_correspondence_count = converged_count;
+        output.refinement_dp_evaluations = refinement_dp_evaluations;
+        output.refinement_kabsch_evaluations = refinement_kabsch_evaluations;
+        output.pose_ranking_seconds = pose_ranking_seconds;
+        output.first_dp_seconds = first_dp_seconds;
+        output.raw_quotient_seconds = raw_quotient_seconds;
+        output.raw_kabsch_seconds = raw_kabsch_seconds;
+        output.refinement_bookkeeping_seconds = refinement_bookkeeping_seconds;
+        output.refinement_dp_seconds = refinement_dp_seconds;
+        output.refinement_kabsch_seconds = refinement_kabsch_seconds;
+        output.final_selection_seconds = final_selection_seconds;
+    }
     return output;
 }
 

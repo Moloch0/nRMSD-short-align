@@ -2,12 +2,13 @@
 requires = [
   'scikit-build-core>=1.0',
   'pybind11>=2.10',
+  'setuptools-scm>=9.2',
 ]
 build-backend = 'scikit_build_core.build'
 
 [project]
 name = 'nrmsd-short-align'
-version = '0.1.0'
+dynamic = ['version']
 description = 'RMSD, nRMSD-short, and ordered/gapless short-chain alignment'
 readme = 'README.md'
 requires-python = '>=3.10'
@@ -29,13 +30,25 @@ classifiers = [
 ]
 dependencies = [
   'numpy>=1.24',
-  'scipy',
 ]
+
+[project.optional-dependencies]
+calibration = ['scipy']
 
 [project.urls]
 Documentation = 'https://github.com/Moloch0/nRMSD-short-align#readme'
 Issues = 'https://github.com/Moloch0/nRMSD-short-align/issues'
 Repository = 'https://github.com/Moloch0/nRMSD-short-align'
+
+[[tool.dynamic-metadata]]
+provider = 'scikit_build_core.metadata.setuptools_scm'
+
+[tool.setuptools_scm]
+version_scheme = 'calver-by-date'
+
+[tool.setuptools_scm.tag]
+prefix = 'v'
+strict = true
 
 [tool.scikit-build]
 minimum-version = 'build-system.requires'

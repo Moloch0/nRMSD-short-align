@@ -48,17 +48,6 @@ class Coverage:
     def __float__(self) -> float:
         return float(self._ratio)
 
-    def to_metadata(self) -> str:
-        return f"{self._ratio.numerator}/{self._ratio.denominator}"
-
-    def native_ratio(self) -> tuple[int, int]:
-        """Encode the canonical ratio for the uint64 topology bindings."""
-        if self._ratio.denominator >= 1 << 64:
-            raise OverflowError(
-                "coverage exact rational must fit unsigned 64-bit numerator/denominator"
-            )
-        return self._ratio.numerator, self._ratio.denominator
-
     def minimum_matches(self, length: int, other_length: int = 0) -> int:
         """Minimum common match count for one or both chain lengths."""
         length = index(length)
@@ -66,22 +55,12 @@ class Coverage:
         if min(length, other_length) < 0:
             raise ValueError("chain lengths must be nonnegative")
         numerator, denominator = self._ratio.as_integer_ratio()
-        return (max(length, other_length) * numerator + denominator - 1) // denominator
-
-    def maximum_chain_length(self, matches: int) -> int:
-        """Largest chain length that can meet coverage with this match count."""
-        matches = index(matches)
-        if matches < 0:
-            raise ValueError("match count must be nonnegative")
-        numerator, denominator = self._ratio.as_integer_ratio()
-        return matches * denominator // numerator
-
-    @staticmethod
-    def observed_fraction(matches: int, length: int) -> float:
-        return matches / length
+        return (
+            max(length, other_length) * numerator + denominator - 1
+        ) // denominator
 
 
 CoverageLike: TypeAlias = Coverage | str | Decimal | Fraction | float | int
 
 
-__all__ = ["Coverage", "CoverageLike"]
+__all__ = ["Coverage"]

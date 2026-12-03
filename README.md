@@ -1,10 +1,11 @@
 # nRMSD-short-align
 
-Standalone RMSD and nRMSD-short metric/alignment package. Fixed
-correspondence and correspondence search have separate public entry points:
+Standalone RMSD and nRMSD-short metric/alignment package. Fixed-
+correspondence evaluation and correspondence alignment have separate public
+entry points:
 
 ```python
-from nrmsd_short_align import align, rmsd
+from nrmsd_short_align import align, align_pairs, rmsd
 
 values = rmsd(left, right, metric=("rmsd", "nrmsd_short"))
 aligned = align(
@@ -15,9 +16,20 @@ aligned = align(
     solver="exact",
     coverage=0.8,
 )
+
+sparse_values = align_pairs(
+    coordinates,
+    offsets,
+    pairs,
+    metric="nrmsd_short",
+    num_threads=32,
+)
 ```
 
-Single coordinate pairs and batches use the same interface. `align` treats the
+Single coordinate pairs and batches use the same interface. `align_pairs`
+accepts concatenated node coordinates plus sparse node-pair indices, preserves
+pair order, and reuses each approximate node feature bank across all requested
+pairs. `align` treats the
 legal correspondence family (`ordered` or `gapless`) independently from the
 solver (`approximate` or `exact`). Approximate alignment shares the spectral
 pose proposal and fixed-point refinement framework; exact ordered alignment
@@ -25,8 +37,16 @@ uses branch-and-bound, while exact gapless alignment enumerates every legal
 interval pair. The formal final tie-break is objective, then longer matched
 length, then lexicographically smaller correspondence.
 
+Approximate alignment requires both input chains to have length at most 32.
+Exact alignment has the stricter requirement that both input chains have
+length at most 25; this limit applies to the full input lengths, not only to
+the selected correspondence length. Batch and sparse-pair calls use
+`num_threads` for native OpenMP pair-level parallelism while preserving input
+pair order. Exact ordered batches, including heterogeneous query/target
+lengths, are scheduled by the C++ backend rather than Python worker threads.
+
 `rmsd` only evaluates a fixed, equal-length correspondence. All correspondence
-search is owned by `align`; there is no compatibility mapping from the old
+optimization is owned by `align`; there is no compatibility mapping from the old
 `rmsd(search_correspondence=...)` interface. Coordinate validation, Kabsch
 geometry, coverage handling, and spectral token construction are implemented
 inside this package. Graph construction remains owned by `pepclust-struct`.
@@ -77,8 +97,10 @@ python -m build \
     -Ccmake.define.NRMSD_OPTIMIZATION_LEVEL=3
 ```
 
-The source distribution contains all Python and C++ geometry implementations
-required to build the package; no local sibling repository is required.
+The source distribution contains the C++ geometry implementations required to
+build the package; no local sibling repository is required. Native extensions
+are mandatory: an absent, incomplete, or stale extension is an import error,
+and the production API never falls back to a NumPy geometry implementation.
 
 Direct CMake presets are a lower-level compile/debug interface. They do not
 update the native extensions imported by the editable Python installation. Use

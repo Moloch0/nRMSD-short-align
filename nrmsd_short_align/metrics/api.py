@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 
 from .._common import (
+    DEFAULT_NUM_THREADS,
     coordinate_lists,
     group_pair_indices,
     stack_if_uniform,
@@ -72,27 +73,89 @@ def _metric_batch(
         nrmsd_short_lookup_min=lookup_min,
         num_threads=int(num_threads),
     )
-    if native is not None:
-        output: dict[str, np.ndarray] = {}
-        cursor = 0
-        for name in ("rmsd", "nrmsd_short"):
-            if name in metrics:
-                output[name] = np.asarray(native[cursor], dtype=RMSD_DTYPE)
-                cursor += 1
-        return output
+    output: dict[str, np.ndarray] = {}
+    cursor = 0
+    for name in ("rmsd", "nrmsd_short"):
+        if name in metrics:
+            output[name] = np.asarray(native[cursor], dtype=RMSD_DTYPE)
+            cursor += 1
+    return output
 
-    details = compute_details(coords_a, coords_b, num_threads=int(num_threads))
-    rmsd_values = np.asarray(details["rmsd"], dtype=RMSD_DTYPE)
-    output = {}
+
+def _dense_coordinate_pair(
+    coords_a: np.ndarray,
+    coords_b: np.ndarray,
+) -> tuple[bool, np.ndarray, np.ndarray]:
+    first = np.asarray(coords_a, dtype=RMSD_DTYPE, order="C")
+    second = np.asarray(coords_b, dtype=RMSD_DTYPE, order="C")
+    if first.ndim not in {2, 3} or first.shape[-1:] != (3,):
+        raise ValueError(
+            "coords_a must have shape (length, 3) or (batch, length, 3), "
+            f"got {first.shape}"
+        )
+    if second.ndim not in {2, 3} or second.shape[-1:] != (3,):
+        raise ValueError(
+            "coords_b must have shape (length, 3) or (batch, length, 3), "
+            f"got {second.shape}"
+        )
+    if first.ndim != second.ndim:
+        raise ValueError(
+            "coords_a and coords_b must both be single coordinates or both be batches"
+        )
+    single = first.ndim == 2
+    if single:
+        first = first[None, ...]
+        second = second[None, ...]
+    if first.shape[0] != second.shape[0]:
+        raise ValueError(
+            f"batch size mismatch: {first.shape[0]} vs {second.shape[0]}"
+        )
+    if first.shape[1] != second.shape[1]:
+        raise ValueError(
+            "fixed correspondence requires equal-length coordinates, "
+            f"got {first.shape[1]} vs {second.shape[1]}"
+        )
+    if not np.isfinite(first).all():
+        raise ValueError("coords_a contains non-finite coordinates")
+    if not np.isfinite(second).all():
+        raise ValueError("coords_b contains non-finite coordinates")
+    return single, first, second
+
+
+def _fixed_dense(
+    coords_a: np.ndarray,
+    coords_b: np.ndarray,
+    metrics: tuple[str, ...],
+    *,
+    detail: bool,
+    lookup_min: int,
+    lookup: np.ndarray,
+    num_threads: int,
+) -> tuple[bool, dict[str, Any]]:
+    single, first, second = _dense_coordinate_pair(coords_a, coords_b)
+    if not detail:
+        return single, _metric_batch(
+            first,
+            second,
+            metrics,
+            lookup_min=lookup_min,
+            lookup=lookup,
+            num_threads=num_threads,
+        )
+
+    native_detail = compute_details(first, second, num_threads=int(num_threads))
+    rmsd_values = np.asarray(native_detail["rmsd"], dtype=RMSD_DTYPE)
+    output: dict[str, Any] = dict(native_detail)
     if "rmsd" in metrics:
         output["rmsd"] = rmsd_values
     if "nrmsd_short" in metrics:
-        length = int(coords_a.shape[1])
-        offset = length - lookup_min
+        offset = int(first.shape[1]) - lookup_min
         if offset < 0 or offset >= lookup.size:
-            raise ValueError(f"nRMSD-short length {length} is outside the scale range")
+            raise ValueError(
+                f"nRMSD-short length {first.shape[1]} is outside the scale range"
+            )
         output["nrmsd_short"] = rmsd_values / lookup[offset]
-    return output
+    return single, output
 
 
 def _fixed_correspondence(
@@ -182,7 +245,7 @@ def rmsd(
     metric: str | tuple[str, ...] = "rmsd",
     detail: bool = False,
     short_scales: Mapping[int, float] | None = None,
-    num_threads: int = 0,
+    num_threads: int = DEFAULT_NUM_THREADS,
 ) -> Any:
     """Compute fixed-correspondence RMSD metrics."""
     metrics = metric_names(metric)
@@ -191,16 +254,27 @@ def rmsd(
     if isinstance(num_threads, bool) or not isinstance(num_threads, int) or num_threads < 0:
         raise ValueError("num_threads must be a nonnegative integer")
     lookup_min, lookup, _ = scale_lookup(short_scales)
-    single, first, second = coordinate_lists(coords_a, coords_b)
-    output = _fixed_correspondence(
-        first,
-        second,
-        metrics,
-        detail=detail,
-        lookup_min=lookup_min,
-        lookup=lookup,
-        num_threads=num_threads,
-    )
+    if isinstance(coords_a, np.ndarray) and isinstance(coords_b, np.ndarray):
+        single, output = _fixed_dense(
+            coords_a,
+            coords_b,
+            metrics,
+            detail=detail,
+            lookup_min=lookup_min,
+            lookup=lookup,
+            num_threads=num_threads,
+        )
+    else:
+        single, first, second = coordinate_lists(coords_a, coords_b)
+        output = _fixed_correspondence(
+            first,
+            second,
+            metrics,
+            detail=detail,
+            lookup_min=lookup_min,
+            lookup=lookup,
+            num_threads=num_threads,
+        )
     if detail:
         return unwrap_detail(output) if single else output
     if len(metrics) == 1:

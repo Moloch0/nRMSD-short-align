@@ -1,5 +1,8 @@
 #pragma once
 
+#include "common/dtypes.hpp"
+#include "common/threads.hpp"
+
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
@@ -28,24 +31,23 @@ namespace py = pybind11;
 
 namespace rmsd_native {
 
-using RmsdScalar = float;
-inline constexpr int kDtypeContractVersion = 1;
-inline constexpr int kRmsdApiVersion = 12;
+using nrmsd_short_align::native_common::RmsdScalar;
+inline constexpr int kRmsdApiVersion = 15;
 inline constexpr unsigned int kMetricRmsd = 1U;
 inline constexpr unsigned int kMetricNrmsdShort = 4U;
-static_assert(sizeof(RmsdScalar) == 4, "RmsdScalar must remain float32");
 
 using RmsdArray = py::array_t<RmsdScalar, py::array::c_style | py::array::forcecast>;
 using DoubleArray = py::array_t<double, py::array::c_style | py::array::forcecast>;
 using Int32Array = py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>;
+using Int64Array = py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>;
 
 struct PairMetrics {
     RmsdScalar rmsd;
     RmsdScalar nrmsd_short;
 };
 
-int available_threads();
-int resolve_threads(int requested, py::ssize_t batch_size, int automatic_limit = 8);
+using nrmsd_short_align::native_common::openmp_max_threads;
+using nrmsd_short_align::native_common::resolve_threads;
 void validate_pair_batches(const RmsdArray& coords_a, const RmsdArray& coords_b);
 std::array<RmsdScalar, 9> optimal_row_rotation(
     const std::array<RmsdScalar, 9>& covariance
@@ -71,14 +73,15 @@ py::list compute_metrics_batch(
     py::ssize_t nrmsd_short_lookup_min,
     int num_threads
 );
-py::array_t<RmsdScalar> compute_aligned_distances_batch(
+py::dict compute_details_batch(
     const RmsdArray& coords_a,
     const RmsdArray& coords_b,
     int num_threads
 );
-py::dict compute_details_batch(
+py::dict compute_details_ragged(
     const RmsdArray& coords_a,
     const RmsdArray& coords_b,
+    const Int64Array& offsets,
     int num_threads
 );
 

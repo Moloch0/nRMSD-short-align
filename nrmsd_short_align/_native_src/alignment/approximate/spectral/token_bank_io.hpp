@@ -43,11 +43,7 @@ struct SpectralTokenBankArrays {
         const SpectralTokenRecord& record
     );
 
-    py::dict result(
-        int token_count,
-        double elapsed_seconds,
-        int threads
-    );
+    py::dict result();
 };
 
 }  // namespace approximate

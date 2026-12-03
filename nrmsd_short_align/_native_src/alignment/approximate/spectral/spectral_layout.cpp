@@ -45,24 +45,6 @@ std::vector<std::pair<int, int>> spectral_interval_layout(
     return layout;
 }
 
-std::vector<Scalar> spectral_layout_weights(
-    const std::vector<std::pair<int, int>>& layout
-) {
-    std::unordered_map<int, int> counts;
-    for (const auto& interval : layout) {
-        ++counts[interval.second];
-    }
-    const double inverse_scales = 1.0 / counts.size();
-    std::vector<Scalar> weights;
-    weights.reserve(layout.size());
-    for (const auto& interval : layout) {
-        weights.push_back(static_cast<Scalar>(
-            inverse_scales / counts[interval.second]
-        ));
-    }
-    return weights;
-}
-
 void build_spectral_tokens_one(
     const Scalar* coordinates,
     int length,
@@ -572,6 +554,55 @@ std::vector<int> assign_spectral_candidates(
             ];
             if (
                 distance < best_distance
+                || (distance == best_distance && representative < best_representative)
+            ) {
+                best_cluster = cluster;
+                best_representative = representative;
+                best_distance = distance;
+            }
+        }
+        assignment[candidate] = best_cluster;
+        if (nearest_output != nullptr) {
+            (*nearest_output)[candidate] = best_distance;
+        }
+    }
+    return assignment;
+}
+
+std::vector<int> assign_spectral_candidates_to_representatives(
+    const std::vector<SpectralTokenRecord>& records,
+    const std::array<double, 3>& global_centroid,
+    const std::array<double, 9>& global_covariance,
+    const std::vector<int>& representatives,
+    std::vector<double>* nearest_output
+) {
+    const int candidate_count = static_cast<int>(records.size());
+    std::vector<int> assignment(static_cast<std::size_t>(candidate_count), 0);
+    if (nearest_output != nullptr) {
+        nearest_output->assign(
+            static_cast<std::size_t>(candidate_count),
+            std::numeric_limits<double>::infinity()
+        );
+    }
+    for (int candidate = 0; candidate < candidate_count; ++candidate) {
+        int best_cluster = 0;
+        int best_representative = representatives.front();
+        double best_distance = 0.0;
+        for (int cluster = 0; cluster < static_cast<int>(representatives.size()); ++cluster) {
+            const int representative = representatives[cluster];
+            const int first = std::min(candidate, representative);
+            const int second = std::max(candidate, representative);
+            const double distance = first == second
+                ? 0.0
+                : spectral_frame_rms_displacement(
+                    records[first],
+                    records[second],
+                    global_centroid,
+                    global_covariance
+                );
+            if (
+                cluster == 0
+                || distance < best_distance
                 || (distance == best_distance && representative < best_representative)
             ) {
                 best_cluster = cluster;

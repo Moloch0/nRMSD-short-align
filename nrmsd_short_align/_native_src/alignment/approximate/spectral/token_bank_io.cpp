@@ -90,11 +90,7 @@ void SpectralTokenBankArrays::write_geometry(
     );
 }
 
-py::dict SpectralTokenBankArrays::result(
-    int token_count,
-    double elapsed_seconds,
-    int threads
-) {
+py::dict SpectralTokenBankArrays::result() {
     py::dict output;
     output["centroids"] = std::move(centroids);
     output["axes"] = std::move(axes);
@@ -102,9 +98,6 @@ py::dict SpectralTokenBankArrays::result(
     output["weights"] = std::move(weights);
     output["starts"] = std::move(starts);
     output["lengths"] = std::move(lengths);
-    output["token_count"] = token_count;
-    output["elapsed_seconds"] = elapsed_seconds;
-    output["threads"] = threads;
     return output;
 }
 

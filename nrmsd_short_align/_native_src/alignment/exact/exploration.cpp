@@ -1,12 +1,11 @@
-#include "search.hpp"
+#include "solver.hpp"
 
 namespace nrmsd_short_align {
 namespace kernels {
 namespace alignment {
 namespace exact {
 
-void ExactSearch::evaluate_leaf() {
-    ++statistics_.leaves;
+void ExactAlignmentSolver::evaluate_leaf() {
     const ScreeningMoments& moments
         = screening_states_[static_cast<std::size_t>(target_matches_)];
     if (
@@ -18,7 +17,6 @@ void ExactSearch::evaluate_leaf() {
     ) {
         return;
     }
-    ++statistics_.leaf_refits;
     Alignment candidate = fit_prefix_correspondence(
         query_,
         target_,
@@ -48,22 +46,21 @@ void ExactSearch::evaluate_leaf() {
         }
         best_ = std::move(candidate);
         refresh_incumbent_sse_budget();
-        ++statistics_.incumbent_updates;
         refresh_ordering_costs();
     }
 }
 
-void ExactSearch::search_prefix(
+void ExactAlignmentSolver::explore_prefix(
     int depth,
     int next_query,
     int next_target,
     float remaining_slack,
     float base_sse_budget
 ) {
-    if (!statistics_.complete || !budget_available()) {
+    if (!state_.complete || !budget_available()) {
         return;
     }
-    ++statistics_.nodes;
+    ++state_.visited_nodes;
     const float fixed_threshold = rebased_threshold(
         remaining_slack,
         depth,
@@ -76,8 +73,6 @@ void ExactSearch::search_prefix(
             std::abs(remaining_slack),
         }))
     ) {
-        ++statistics_.bound_prunes;
-        ++statistics_.subset_prunes;
         return;
     }
     if (depth == target_matches_) {
@@ -98,11 +93,8 @@ void ExactSearch::search_prefix(
         depth + 1,
         base_sse_budget
     );
-    std::uint64_t generated_candidates = 0;
-    std::uint64_t generated_subset_prunes = 0;
     for (int i = next_query; i <= maximum_query; ++i) {
         for (int j = next_target; j <= maximum_target; ++j) {
-            ++generated_candidates;
             const std::size_t pair = pair_index(i, j);
             const float increment = costs[pair]
                 + (pending_costs == nullptr ? 0.0F : pending_costs[pair]);
@@ -112,7 +104,6 @@ void ExactSearch::search_prefix(
                 std::abs(increment),
             }));
             if (increment > candidate_threshold + subset_margin) {
-                ++generated_subset_prunes;
                 continue;
             }
             candidates.push_back(Candidate{
@@ -123,19 +114,9 @@ void ExactSearch::search_prefix(
             });
         }
     }
-    statistics_.candidates += generated_candidates;
-    statistics_.candidate_visits_by_remaining[
-        static_cast<std::size_t>(child_remaining)
-    ] += generated_candidates;
-    statistics_.bound_prunes += generated_subset_prunes;
-    statistics_.subset_prunes += generated_subset_prunes;
-    statistics_.subset_prunes_by_remaining[
-        static_cast<std::size_t>(child_remaining)
-    ] += generated_subset_prunes;
-    ++statistics_.candidate_count_histogram[generated_candidates];
     order_candidates(depth, candidates, costs, pending_costs);
     for (const Candidate& candidate : candidates) {
-        if (!statistics_.complete) {
+        if (!state_.complete) {
             return;
         }
         prefix_query_[depth] = candidate.query;
@@ -152,11 +133,6 @@ void ExactSearch::search_prefix(
         if (
             candidate.increment > candidate_threshold + subset_margin
         ) {
-            ++statistics_.bound_prunes;
-            ++statistics_.subset_prunes;
-            ++statistics_.subset_prunes_by_remaining[
-                static_cast<std::size_t>(child_remaining)
-            ];
             continue;
         }
         const float child_slack = remaining_slack - candidate.increment;
@@ -169,47 +145,13 @@ void ExactSearch::search_prefix(
         );
         const double conservative_sse_budget = screening_sse_budget();
         if (child_depth > 3 && child_remaining > 0) {
-            ++statistics_.prefix_kabsch_calls;
-            ++statistics_.prefix_kabsch_calls_by_remaining[
-                static_cast<std::size_t>(child_remaining)
-            ];
-            bool ran_jacobi = false;
-            bool skipped_by_rotation = false;
-            bool skipped_by_secondary_rotation = false;
-            bool pruned_by_algebraic_bound = false;
-            bool used_second_sweep = false;
             const bool prunes = prefix_spectral_prunes(
                 screening_states_[static_cast<std::size_t>(child_depth)],
                 conservative_sse_budget,
                 best_.pose.rotation,
-                secondary_rotation_,
-                ran_jacobi,
-                skipped_by_rotation,
-                skipped_by_secondary_rotation,
-                pruned_by_algebraic_bound,
-                used_second_sweep
+                secondary_rotation_
             );
-            statistics_.prefix_jacobi_calls += ran_jacobi;
-            statistics_.prefix_rotation_skips += skipped_by_rotation;
-            statistics_.prefix_second_rotation_skips
-                += skipped_by_secondary_rotation;
-            statistics_.prefix_algebraic_prunes += pruned_by_algebraic_bound;
-            if (used_second_sweep) {
-                ++statistics_.prefix_second_sweeps;
-            }
             if (prunes) {
-                if (pruned_by_algebraic_bound) {
-                    // Accounted separately from the Jacobi sweep counters.
-                } else if (used_second_sweep) {
-                    ++statistics_.prefix_second_sweep_prunes;
-                } else {
-                    ++statistics_.prefix_first_sweep_prunes;
-                }
-                ++statistics_.bound_prunes;
-                ++statistics_.prefix_kabsch_prunes;
-                ++statistics_.prefix_kabsch_prunes_by_remaining[
-                    static_cast<std::size_t>(child_remaining)
-                ];
                 continue;
             }
         }
@@ -232,11 +174,11 @@ void ExactSearch::search_prefix(
             if (!budget_available()) {
                 return;
             }
-            ++statistics_.nodes;
+            ++state_.visited_nodes;
             evaluate_leaf();
             continue;
         }
-        search_prefix(
+        explore_prefix(
             child_depth,
             child_query,
             child_target,
@@ -246,7 +188,7 @@ void ExactSearch::search_prefix(
     }
 }
 
-void ExactSearch::initialize_endpoint_state(
+void ExactAlignmentSolver::initialize_endpoint_state(
     int first_query,
     int first_target,
     int last_query,
@@ -282,7 +224,7 @@ void ExactSearch::initialize_endpoint_state(
     set_materialized_cost_state(2);
 }
 
-void ExactSearch::search_anchored_endpoints() {
+void ExactAlignmentSolver::explore_anchored_endpoints() {
     struct EndpointCandidate {
         int first_query = 0;
         int first_target = 0;
@@ -357,10 +299,10 @@ void ExactSearch::search_anchored_endpoints() {
         );
     }
     for (const EndpointCandidate& endpoint : endpoints) {
-        if (!statistics_.complete || !budget_available()) {
+        if (!state_.complete || !budget_available()) {
             return;
         }
-        ++statistics_.nodes;
+        ++state_.visited_nodes;
         const float pairwise_sum
             = distortion_row(endpoint.first_query, endpoint.first_target)[
                 pair_index(endpoint.last_query, endpoint.last_target)
@@ -372,11 +314,6 @@ void ExactSearch::search_anchored_endpoints() {
             > subset_threshold
                 + tolerance(std::max(subset_threshold, pairwise_sum))
         ) {
-            ++statistics_.bound_prunes;
-            ++statistics_.subset_prunes;
-            ++statistics_.subset_prunes_by_remaining[
-                static_cast<std::size_t>(target_matches_ - 2)
-            ];
             continue;
         }
         initialize_endpoint_state(
@@ -400,8 +337,8 @@ void ExactSearch::search_anchored_endpoints() {
         ) {
             continue;
         }
-        if constexpr (use_outside_in_search_) {
-            search_anchored_outside_in(
+        if constexpr (use_outside_in_exploration_) {
+            explore_anchored_outside_in(
                 2,
                 endpoint.first_query,
                 endpoint.first_target,
@@ -411,7 +348,7 @@ void ExactSearch::search_anchored_endpoints() {
                 sse_budget
             );
         } else {
-            search_anchored_prefix(
+            explore_anchored_prefix(
                 2,
                 endpoint.first_query + 1,
                 endpoint.first_target + 1,
@@ -424,7 +361,7 @@ void ExactSearch::search_anchored_endpoints() {
     }
 }
 
-void ExactSearch::search_anchored_prefix(
+void ExactAlignmentSolver::explore_anchored_prefix(
     int fixed_count,
     int next_query,
     int next_target,
@@ -433,10 +370,10 @@ void ExactSearch::search_anchored_prefix(
     float remaining_slack,
     float base_sse_budget
 ) {
-    if (!statistics_.complete || !budget_available()) {
+    if (!state_.complete || !budget_available()) {
         return;
     }
-    ++statistics_.nodes;
+    ++state_.visited_nodes;
     const float fixed_threshold = rebased_threshold(
         remaining_slack,
         fixed_count,
@@ -449,8 +386,6 @@ void ExactSearch::search_anchored_prefix(
             std::abs(remaining_slack),
         }))
     ) {
-        ++statistics_.bound_prunes;
-        ++statistics_.subset_prunes;
         return;
     }
     if (fixed_count == target_matches_) {
@@ -471,11 +406,8 @@ void ExactSearch::search_anchored_prefix(
         fixed_count + 1,
         base_sse_budget
     );
-    std::uint64_t generated_candidates = 0;
-    std::uint64_t generated_subset_prunes = 0;
     for (int i = next_query; i <= maximum_query; ++i) {
         for (int j = next_target; j <= maximum_target; ++j) {
-            ++generated_candidates;
             const std::size_t pair = pair_index(i, j);
             const float increment = costs[pair]
                 + (pending_costs == nullptr ? 0.0F : pending_costs[pair]);
@@ -485,7 +417,6 @@ void ExactSearch::search_anchored_prefix(
                 std::abs(increment),
             }));
             if (increment > candidate_threshold + subset_margin) {
-                ++generated_subset_prunes;
                 continue;
             }
             candidates.push_back(Candidate{
@@ -496,19 +427,9 @@ void ExactSearch::search_anchored_prefix(
             });
         }
     }
-    statistics_.candidates += generated_candidates;
-    statistics_.candidate_visits_by_remaining[
-        static_cast<std::size_t>(child_remaining)
-    ] += generated_candidates;
-    statistics_.bound_prunes += generated_subset_prunes;
-    statistics_.subset_prunes += generated_subset_prunes;
-    statistics_.subset_prunes_by_remaining[
-        static_cast<std::size_t>(child_remaining)
-    ] += generated_subset_prunes;
-    ++statistics_.candidate_count_histogram[generated_candidates];
     order_candidates(fixed_count, candidates, costs, pending_costs);
     for (const Candidate& candidate : candidates) {
-        if (!statistics_.complete) {
+        if (!state_.complete) {
             return;
         }
         const int write_index = fixed_count - 1;
@@ -524,11 +445,6 @@ void ExactSearch::search_anchored_prefix(
         if (
             candidate.increment > candidate_threshold + subset_margin
         ) {
-            ++statistics_.bound_prunes;
-            ++statistics_.subset_prunes;
-            ++statistics_.subset_prunes_by_remaining[
-                static_cast<std::size_t>(child_remaining)
-            ];
             continue;
         }
         const float child_slack = remaining_slack - candidate.increment;
@@ -541,47 +457,13 @@ void ExactSearch::search_anchored_prefix(
         );
         const double conservative_sse_budget = screening_sse_budget();
         if (child_count > 3 && child_remaining > 0) {
-            ++statistics_.prefix_kabsch_calls;
-            ++statistics_.prefix_kabsch_calls_by_remaining[
-                static_cast<std::size_t>(child_remaining)
-            ];
-            bool ran_jacobi = false;
-            bool skipped_by_rotation = false;
-            bool skipped_by_secondary_rotation = false;
-            bool pruned_by_algebraic_bound = false;
-            bool used_second_sweep = false;
             const bool prunes = prefix_spectral_prunes(
                 screening_states_[static_cast<std::size_t>(child_count)],
                 conservative_sse_budget,
                 best_.pose.rotation,
-                secondary_rotation_,
-                ran_jacobi,
-                skipped_by_rotation,
-                skipped_by_secondary_rotation,
-                pruned_by_algebraic_bound,
-                used_second_sweep
+                secondary_rotation_
             );
-            statistics_.prefix_jacobi_calls += ran_jacobi;
-            statistics_.prefix_rotation_skips += skipped_by_rotation;
-            statistics_.prefix_second_rotation_skips
-                += skipped_by_secondary_rotation;
-            statistics_.prefix_algebraic_prunes += pruned_by_algebraic_bound;
-            if (used_second_sweep) {
-                ++statistics_.prefix_second_sweeps;
-            }
             if (prunes) {
-                if (pruned_by_algebraic_bound) {
-                    // Accounted separately from the Jacobi sweep counters.
-                } else if (used_second_sweep) {
-                    ++statistics_.prefix_second_sweep_prunes;
-                } else {
-                    ++statistics_.prefix_first_sweep_prunes;
-                }
-                ++statistics_.bound_prunes;
-                ++statistics_.prefix_kabsch_prunes;
-                ++statistics_.prefix_kabsch_prunes_by_remaining[
-                    static_cast<std::size_t>(child_remaining)
-                ];
                 continue;
             }
         }
@@ -604,11 +486,11 @@ void ExactSearch::search_anchored_prefix(
             if (!budget_available()) {
                 return;
             }
-            ++statistics_.nodes;
+            ++state_.visited_nodes;
             evaluate_leaf();
             continue;
         }
-        search_anchored_prefix(
+        explore_anchored_prefix(
             child_count,
             candidate.query + 1,
             candidate.target + 1,
@@ -620,7 +502,7 @@ void ExactSearch::search_anchored_prefix(
     }
 }
 
-void ExactSearch::search_anchored_outside_in(
+void ExactAlignmentSolver::explore_anchored_outside_in(
     int fixed_count,
     int left_query,
     int left_target,
@@ -629,10 +511,10 @@ void ExactSearch::search_anchored_outside_in(
     float remaining_slack,
     float base_sse_budget
 ) {
-    if (!statistics_.complete || !budget_available()) {
+    if (!state_.complete || !budget_available()) {
         return;
     }
-    ++statistics_.nodes;
+    ++state_.visited_nodes;
     const float fixed_threshold = rebased_threshold(
         remaining_slack,
         fixed_count,
@@ -645,8 +527,6 @@ void ExactSearch::search_anchored_outside_in(
             std::abs(remaining_slack),
         }))
     ) {
-        ++statistics_.bound_prunes;
-        ++statistics_.subset_prunes;
         return;
     }
     if (fixed_count == target_matches_) {
@@ -682,11 +562,8 @@ void ExactSearch::search_anchored_outside_in(
         fixed_count + 1,
         base_sse_budget
     );
-    std::uint64_t generated_candidates = 0;
-    std::uint64_t generated_subset_prunes = 0;
     for (int i = query_begin; i < query_end; ++i) {
         for (int j = target_begin; j < target_end; ++j) {
-            ++generated_candidates;
             const std::size_t pair = pair_index(i, j);
             const float increment = costs[pair]
                 + (pending_costs == nullptr ? 0.0F : pending_costs[pair]);
@@ -696,7 +573,6 @@ void ExactSearch::search_anchored_outside_in(
                 std::abs(increment),
             }));
             if (increment > candidate_threshold + subset_margin) {
-                ++generated_subset_prunes;
                 continue;
             }
             candidates.push_back(Candidate{
@@ -707,20 +583,10 @@ void ExactSearch::search_anchored_outside_in(
             });
         }
     }
-    statistics_.candidates += generated_candidates;
-    statistics_.candidate_visits_by_remaining[
-        static_cast<std::size_t>(child_remaining)
-    ] += generated_candidates;
-    statistics_.bound_prunes += generated_subset_prunes;
-    statistics_.subset_prunes += generated_subset_prunes;
-    statistics_.subset_prunes_by_remaining[
-        static_cast<std::size_t>(child_remaining)
-    ] += generated_subset_prunes;
-    ++statistics_.candidate_count_histogram[generated_candidates];
     order_candidates(fixed_count, candidates, costs, pending_costs);
 
     for (const Candidate& candidate : candidates) {
-        if (!statistics_.complete) {
+        if (!state_.complete) {
             return;
         }
         const int write_index = choose_left
@@ -737,11 +603,6 @@ void ExactSearch::search_anchored_outside_in(
             std::abs(candidate.increment),
         }));
         if (candidate.increment > candidate_threshold + subset_margin) {
-            ++statistics_.bound_prunes;
-            ++statistics_.subset_prunes;
-            ++statistics_.subset_prunes_by_remaining[
-                static_cast<std::size_t>(child_remaining)
-            ];
             continue;
         }
         const float child_slack = remaining_slack - candidate.increment;
@@ -755,47 +616,13 @@ void ExactSearch::search_anchored_outside_in(
 
         const double conservative_sse_budget = screening_sse_budget();
         if (child_count > 3 && child_remaining > 0) {
-            ++statistics_.prefix_kabsch_calls;
-            ++statistics_.prefix_kabsch_calls_by_remaining[
-                static_cast<std::size_t>(child_remaining)
-            ];
-            bool ran_jacobi = false;
-            bool skipped_by_rotation = false;
-            bool skipped_by_secondary_rotation = false;
-            bool pruned_by_algebraic_bound = false;
-            bool used_second_sweep = false;
             const bool prunes = prefix_spectral_prunes(
                 screening_states_[static_cast<std::size_t>(child_count)],
                 conservative_sse_budget,
                 best_.pose.rotation,
-                secondary_rotation_,
-                ran_jacobi,
-                skipped_by_rotation,
-                skipped_by_secondary_rotation,
-                pruned_by_algebraic_bound,
-                used_second_sweep
+                secondary_rotation_
             );
-            statistics_.prefix_jacobi_calls += ran_jacobi;
-            statistics_.prefix_rotation_skips += skipped_by_rotation;
-            statistics_.prefix_second_rotation_skips
-                += skipped_by_secondary_rotation;
-            statistics_.prefix_algebraic_prunes += pruned_by_algebraic_bound;
-            if (used_second_sweep) {
-                ++statistics_.prefix_second_sweeps;
-            }
             if (prunes) {
-                if (pruned_by_algebraic_bound) {
-                    // Accounted separately from the Jacobi sweep counters.
-                } else if (used_second_sweep) {
-                    ++statistics_.prefix_second_sweep_prunes;
-                } else {
-                    ++statistics_.prefix_first_sweep_prunes;
-                }
-                ++statistics_.bound_prunes;
-                ++statistics_.prefix_kabsch_prunes;
-                ++statistics_.prefix_kabsch_prunes_by_remaining[
-                    static_cast<std::size_t>(child_remaining)
-                ];
                 continue;
             }
         }
@@ -833,11 +660,11 @@ void ExactSearch::search_anchored_outside_in(
             if (!budget_available()) {
                 return;
             }
-            ++statistics_.nodes;
+            ++state_.visited_nodes;
             evaluate_leaf();
             continue;
         }
-        search_anchored_outside_in(
+        explore_anchored_outside_in(
             child_count,
             child_left_query,
             child_left_target,

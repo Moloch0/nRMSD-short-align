@@ -120,9 +120,7 @@ nrmsd_add_module(
     nrmsd_short_align/_native_src/alignment/approximate/spectral/spectral_pose_ranking.cpp
     nrmsd_short_align/_native_src/alignment/approximate/spectral/spectral_support_pairs.cpp
     nrmsd_short_align/_native_src/alignment/approximate/spectral/spectral_pose_generation.cpp
-    nrmsd_short_align/_native_src/alignment/approximate/refinement.cpp
     nrmsd_short_align/_native_src/alignment/approximate/multiscale_batch.cpp
-    nrmsd_short_align/_native_src/alignment/approximate/common/batch_io.cpp
     nrmsd_short_align/_native_src/alignment/approximate/common/correspondence_fit.cpp
     nrmsd_short_align/_native_src/alignment/approximate/bindings.cpp
 )
@@ -132,12 +130,10 @@ nrmsd_add_module(
     nrmsd_short_align._native.alignment.exact
     nrmsd_short_align/_native_src/alignment/exact/core.cpp
     nrmsd_short_align/_native_src/alignment/exact/gapless.cpp
-    nrmsd_short_align/_native_src/alignment/exact/search_setup.cpp
-    nrmsd_short_align/_native_src/alignment/exact/search_bounds.cpp
-    nrmsd_short_align/_native_src/alignment/exact/search_relaxation.cpp
-    nrmsd_short_align/_native_src/alignment/exact/search_traversal.cpp
-    nrmsd_short_align/_native_src/alignment/exact/sampling.cpp
-    nrmsd_short_align/_native_src/alignment/exact/common/identity_rmsd.cpp
+    nrmsd_short_align/_native_src/alignment/exact/solver_setup.cpp
+    nrmsd_short_align/_native_src/alignment/exact/solver_bounds.cpp
+    nrmsd_short_align/_native_src/alignment/exact/solver_relaxation.cpp
+    nrmsd_short_align/_native_src/alignment/exact/exploration.cpp
     nrmsd_short_align/_native_src/alignment/exact/batch.cpp
     nrmsd_short_align/_native_src/alignment/exact/bindings.cpp
 )

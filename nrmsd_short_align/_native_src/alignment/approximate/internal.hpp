@@ -1,4 +1,5 @@
 #pragma once
+#include "common/threads.hpp"
 #include "types.hpp"
 
 namespace nrmsd_short_align {
@@ -6,11 +7,7 @@ namespace kernels {
 namespace alignment {
 namespace approximate {
 
-int available_threads();
-
-int resolve_threads(int requested, py::ssize_t work_items);
-
-void validate_coordinates(const CoordinateArray& coords, const char* name);
+using nrmsd_short_align::native_common::resolve_threads;
 
 void validate_finite(const CoordinateArray& values, const char* name);
 
@@ -65,25 +62,13 @@ Scalar correspondence_sse_masks(
     const Pose& pose
 );
 
-FastFixedTransformResult fixed_transform_dp_fast_workspace(
-    const Scalar* query,
-    const Scalar* target,
-    int query_length,
-    int target_length,
-    const Pose& pose,
-    const Scalar* scales,
-    int min_matches,
-    int match_limit,
-    FastDPWorkspace& workspace
-);
-
 std::uint64_t encode_gapless_correspondence(
     int query_start,
     int target_start,
     int matched_length
 );
 
-GaplessFixedTransformResult fixed_transform_gapless(
+GaplessCorrespondenceSelection select_gapless_correspondence_at_pose(
     const Scalar* query,
     const Scalar* target,
     int query_length,
@@ -114,50 +99,6 @@ void fixed_transform_dp_fast_batch_workspace(
     int match_limit,
     FastBatchedDPWorkspace& workspace,
     FastFixedTransformResult* results
-);
-
-double minimum_eigenvalue_symmetric_3x3(const std::array<Scalar, 9>& input);
-
-double pose_distance_squared(
-    const Scalar* query,
-    int query_length,
-    const Pose& first,
-    const Pose& second
-);
-
-double query_radius_squared(const Scalar* query, int query_length);
-
-py::dict align_approximate_batch_native(
-    const CoordinateArray& coordinates,
-    py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> left,
-    py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> right,
-    const CoordinateArray& token_centroids,
-    const CoordinateArray& token_axes,
-    const CoordinateArray& token_descriptors,
-    const CoordinateArray& token_weights,
-    py::array_t<std::int16_t, py::array::c_style | py::array::forcecast>
-        token_starts,
-    py::array_t<std::int16_t, py::array::c_style | py::array::forcecast>
-        token_lengths,
-    const CoordinateArray& scales,
-    int min_matches,
-    const std::string& support_pair_mode_name,
-    const std::string& pose_generator_name,
-    const std::string& pose_ranking_name,
-    int pose_budget,
-    int density_tables,
-    int density_projections,
-    double density_width,
-    double kabsch_length_prior,
-    int correspondence_budget,
-    int refinement_iterations,
-    int num_threads,
-    const std::string& refinement_quotient_mode,
-    const std::string& kabsch_sse_mode,
-    const std::string& kabsch_batch_mode,
-    bool diagnostics,
-    py::object audit_reference_codes_object,
-    bool use_band
 );
 
 py::dict align_approximate_cross_batch_native(

@@ -27,11 +27,15 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+      - name: Install version resolver
+        run: python -m pip install "setuptools-scm>=9.2"
       - id: release
         name: Check project version on PyPI
         shell: python
         run: |
           import os
+          import subprocess
+          import sys
           import tomllib
           from urllib.error import HTTPError, URLError
           from urllib.request import Request, urlopen
@@ -39,14 +43,19 @@ jobs:
           with open("pyproject.toml", "rb") as stream:
               project = tomllib.load(stream)["project"]
           name = project["name"]
-          version = project["version"]
+          version = subprocess.check_output(
+              [sys.executable, "-m", "setuptools_scm"],
+              text=True,
+          ).strip()
           canonical = "-".join(
               name.replace("_", "-").replace(".", "-").lower().split("-")
           )
 
           ref_type = os.environ.get("GITHUB_REF_TYPE")
           ref_name = os.environ.get("GITHUB_REF_NAME")
-          if ref_type == "tag" and ref_name != f"v{version}":
+          if ref_type != "tag":
+              raise SystemExit("release workflow must run from a version tag")
+          if ref_name != f"v{version}":
               raise SystemExit(
                   f"release tag {ref_name!r} does not match project version v{version}"
               )

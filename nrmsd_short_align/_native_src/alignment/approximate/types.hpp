@@ -1,4 +1,5 @@
 #pragma once
+#include "common/dtypes.hpp"
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
@@ -30,14 +31,12 @@ namespace alignment {
 namespace approximate {
 
 
-using Scalar = float;
+using Scalar = nrmsd_short_align::native_common::RmsdScalar;
 using CoordinateArray = py::array_t<
     Scalar,
     py::array::c_style | py::array::forcecast>;
 
-constexpr int kDtypeContractVersion = 1;
-constexpr int kAlignmentApiVersion = 12;
-static_assert(sizeof(Scalar) == 4, "Scalar must remain float32");
+constexpr int kAlignmentApiVersion = 15;
 
 struct Pose {
     std::array<Scalar, 9> rotation{};
@@ -47,16 +46,6 @@ struct Pose {
 struct FitResult {
     Pose pose;
     Scalar sse = 0.0F;
-};
-
-struct FastDPWorkspace {
-    std::vector<Scalar> costs;
-    std::vector<Scalar> previous;
-    std::vector<Scalar> current;
-    std::vector<std::uint32_t> previous_query_mask;
-    std::vector<std::uint32_t> current_query_mask;
-    std::vector<std::uint32_t> previous_target_mask;
-    std::vector<std::uint32_t> current_target_mask;
 };
 
 struct FastBatchedDPWorkspace {
@@ -78,7 +67,7 @@ struct FastFixedTransformResult {
     int matched_length = 0;
 };
 
-struct GaplessFixedTransformResult {
+struct GaplessCorrespondenceSelection {
     Scalar fixed_sse = 0.0F;
     std::uint64_t code = 0;
     int query_start = 0;
@@ -184,7 +173,6 @@ struct SpectralApproxWorkspace {
     std::unordered_map<std::uint64_t, ApproximateCorrespondenceState>
         successor_cache;
     std::unordered_map<std::uint64_t, double> density_buckets;
-    FastDPWorkspace dp;
     FastBatchedDPWorkspace batched_dp;
 };
 

@@ -9,32 +9,9 @@ namespace {
 
 struct GaplessExactResult {
     Alignment alignment;
-    std::uint64_t candidates = 0;
     int query_start = 0;
     int target_start = 0;
 };
-
-void validate_pair_coordinates(
-    const CoordinateArray& coordinates,
-    const char* name
-) {
-    if (
-        coordinates.ndim() != 2
-        || coordinates.shape(0) <= 0
-        || coordinates.shape(1) != 3
-    ) {
-        throw std::invalid_argument(
-            std::string(name) + " must have shape (length, 3)"
-        );
-    }
-    for (py::ssize_t index = 0; index < coordinates.size(); ++index) {
-        if (!std::isfinite(coordinates.data()[index])) {
-            throw std::invalid_argument(
-                std::string(name) + " contains non-finite coordinates"
-            );
-        }
-    }
-}
 
 std::vector<float> validated_scales(
     const py::array_t<double, py::array::c_style | py::array::forcecast>& scales,
@@ -87,7 +64,7 @@ bool better_gapless_alignment(
     return candidate_target_start < best_target_start;
 }
 
-GaplessExactResult search_gapless_exact(
+GaplessExactResult solve_gapless_exact(
     const float* query,
     const float* target,
     int query_length,
@@ -124,7 +101,6 @@ GaplessExactResult search_gapless_exact(
                     length,
                     scales
                 );
-                ++result.candidates;
                 if (
                     !initialized
                     || better_gapless_alignment(
@@ -157,72 +133,12 @@ GaplessExactResult search_gapless_exact(
         }
     }
     if (!initialized) {
-        throw std::runtime_error("gapless exact search produced no result");
+        throw std::runtime_error("gapless exact alignment produced no result");
     }
     return result;
 }
 
 }  // namespace
-
-py::dict align_gapless_exact(
-    CoordinateArray query,
-    CoordinateArray target,
-    py::array_t<double, py::array::c_style | py::array::forcecast> scales,
-    int min_matches,
-    int match_limit
-) {
-    validate_pair_coordinates(query, "query");
-    validate_pair_coordinates(target, "target");
-    const int query_length = static_cast<int>(query.shape(0));
-    const int target_length = static_cast<int>(target.shape(0));
-    const int maximum_matches = std::min(query_length, target_length);
-    if (match_limit < min_matches || match_limit > maximum_matches) {
-        throw std::invalid_argument("match_limit is outside the feasible range");
-    }
-    const std::vector<float> scale_values = validated_scales(
-        scales, min_matches, match_limit
-    );
-    GaplessExactResult best;
-    const auto started = std::chrono::steady_clock::now();
-    {
-        py::gil_scoped_release release;
-        best = search_gapless_exact(
-            query.data(),
-            target.data(),
-            query_length,
-            target_length,
-            scale_values.data(),
-            min_matches,
-            match_limit
-        );
-    }
-    const double elapsed = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - started
-    ).count();
-    const int matched_length = static_cast<int>(
-        best.alignment.correspondence.size()
-    );
-    py::array_t<std::int32_t> correspondence({
-        static_cast<py::ssize_t>(matched_length), py::ssize_t(2)
-    });
-    for (int offset = 0; offset < matched_length; ++offset) {
-        correspondence.mutable_data()[static_cast<std::size_t>(offset) * 2]
-            = best.query_start + offset;
-        correspondence.mutable_data()[static_cast<std::size_t>(offset) * 2 + 1]
-            = best.target_start + offset;
-    }
-    py::dict result;
-    result["best_rmsd"] = best.alignment.rmsd;
-    result["best_objective"] = best.alignment.objective;
-    result["best_matches"] = matched_length;
-    result["best_correspondence"] = std::move(correspondence);
-    result["query_start"] = best.query_start;
-    result["target_start"] = best.target_start;
-    result["exact_complete"] = true;
-    result["search_nodes"] = best.candidates;
-    result["search_seconds"] = elapsed;
-    return result;
-}
 
 py::dict align_gapless_exact_cross_batch(
     CoordinateArray query_coordinates,
@@ -249,6 +165,14 @@ py::dict align_gapless_exact_cross_batch(
     const int target_count = static_cast<int>(target_coordinates.shape(0));
     const int query_length = static_cast<int>(query_coordinates.shape(1));
     const int target_length = static_cast<int>(target_coordinates.shape(1));
+    if (
+        query_length > exact_max_length
+        || target_length > exact_max_length
+    ) {
+        throw std::invalid_argument(
+            "exact alignment requires both chain lengths <= 25"
+        );
+    }
     const int pair_count = static_cast<int>(left.shape(0));
     const float* query_coordinate_data = query_coordinates.data();
     const float* target_coordinate_data = target_coordinates.data();
@@ -271,21 +195,16 @@ py::dict align_gapless_exact_cross_batch(
     }
 
     py::array_t<float> objective(pair_count);
-    py::array_t<float> rmsd(pair_count);
     py::array_t<std::int32_t> query_start(pair_count);
     py::array_t<std::int32_t> target_start(pair_count);
     py::array_t<std::int32_t> matched_length(pair_count);
-    py::array_t<std::uint64_t> search_nodes(pair_count);
     py::array_t<std::uint8_t> status(pair_count);
     float* objective_data = objective.mutable_data();
-    float* rmsd_data = rmsd.mutable_data();
     std::int32_t* query_start_data = query_start.mutable_data();
     std::int32_t* target_start_data = target_start.mutable_data();
     std::int32_t* matched_length_data = matched_length.mutable_data();
-    std::uint64_t* search_nodes_data = search_nodes.mutable_data();
     std::uint8_t* status_data = status.mutable_data();
     const int threads = resolve_threads(num_threads, pair_count);
-    const auto started = std::chrono::steady_clock::now();
     {
         py::gil_scoped_release release;
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if(pair_count > 1)
@@ -297,7 +216,7 @@ py::dict align_gapless_exact_cross_batch(
                 const float* target = target_coordinate_data
                     + static_cast<std::size_t>(right_data[pair])
                         * target_length * 3;
-                const GaplessExactResult best = search_gapless_exact(
+                const GaplessExactResult best = solve_gapless_exact(
                     query,
                     target,
                     query_length,
@@ -307,37 +226,27 @@ py::dict align_gapless_exact_cross_batch(
                     match_limit
                 );
                 objective_data[pair] = best.alignment.objective;
-                rmsd_data[pair] = best.alignment.rmsd;
                 query_start_data[pair] = best.query_start;
                 target_start_data[pair] = best.target_start;
                 matched_length_data[pair] = static_cast<std::int32_t>(
                     best.alignment.correspondence.size()
                 );
-                search_nodes_data[pair] = best.candidates;
                 status_data[pair] = 0;
             } catch (...) {
                 objective_data[pair] = std::numeric_limits<float>::quiet_NaN();
-                rmsd_data[pair] = std::numeric_limits<float>::quiet_NaN();
                 query_start_data[pair] = 0;
                 target_start_data[pair] = 0;
                 matched_length_data[pair] = 0;
-                search_nodes_data[pair] = 0;
                 status_data[pair] = 1;
             }
         }
     }
     py::dict result;
     result["objective"] = std::move(objective);
-    result["rmsd"] = std::move(rmsd);
     result["query_start"] = std::move(query_start);
     result["target_start"] = std::move(target_start);
     result["matched_length"] = std::move(matched_length);
-    result["search_nodes"] = std::move(search_nodes);
     result["status"] = std::move(status);
-    result["exact_complete"] = true;
-    result["elapsed_seconds"] = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - started
-    ).count();
     return result;
 }
 

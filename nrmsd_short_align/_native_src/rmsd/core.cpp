@@ -3,29 +3,6 @@
 
 namespace rmsd_native {
 
-int available_threads() {
-#ifdef _OPENMP
-    return omp_get_max_threads();
-#else
-    return 1;
-#endif
-}
-
-int resolve_threads(
-    int requested,
-    py::ssize_t batch_size,
-    int automatic_limit
-) {
-    if (requested < 0) {
-        throw std::invalid_argument("num_threads must be non-negative");
-    }
-    const int maximum = available_threads();
-    const int selected = requested == 0
-        ? std::min(maximum, automatic_limit)
-        : std::min(requested, maximum);
-    return std::max(1, std::min(selected, static_cast<int>(std::max<py::ssize_t>(batch_size, 1))));
-}
-
 void validate_pair_batches(const RmsdArray& coords_a, const RmsdArray& coords_b) {
     if (coords_a.ndim() != 3 || coords_a.shape(2) != 3) {
         throw std::invalid_argument("coords_a must have shape (batch, n, 3)");

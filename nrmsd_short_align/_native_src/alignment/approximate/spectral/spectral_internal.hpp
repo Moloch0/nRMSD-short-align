@@ -31,19 +31,13 @@ enum class PoseRankingMode {
     Density,
 };
 
-py::dict build_regular_spectral_token_bank_scales_native(
-    const CoordinateArray& coordinates,
-    py::array_t<std::int16_t, py::array::c_style | py::array::forcecast> scales,
-    double stride_fraction,
-    int num_threads
-);
-
 py::dict build_discrete_spectral_token_bank_native(
     const CoordinateArray& coordinates,
     int minimum_window,
     int token_budget,
     const std::string& strategy_name,
     double regular_stride_fraction,
+    bool diagnostics,
     int num_threads
 );
 
@@ -51,10 +45,6 @@ std::vector<std::pair<int, int>> spectral_interval_layout(
     int length,
     int minimum_window,
     double stride_fraction
-);
-
-std::vector<Scalar> spectral_layout_weights(
-    const std::vector<std::pair<int, int>>& layout
 );
 
 void build_spectral_tokens_one(
@@ -115,6 +105,14 @@ std::vector<int> farthest_point_spectral_cover(
 std::vector<int> assign_spectral_candidates(
     const std::vector<double>& distances,
     int candidate_count,
+    const std::vector<int>& representatives,
+    std::vector<double>* nearest_output = nullptr
+);
+
+std::vector<int> assign_spectral_candidates_to_representatives(
+    const std::vector<SpectralTokenRecord>& records,
+    const std::array<double, 3>& global_centroid,
+    const std::array<double, 9>& global_covariance,
     const std::vector<int>& representatives,
     std::vector<double>* nearest_output = nullptr
 );
@@ -199,19 +197,8 @@ ApproximatePairOutput evaluate_gapless_approximate_pose_candidates(
     double density_width,
     int correspondence_budget,
     int refinement_iterations,
+    bool diagnostics_enabled,
     SpectralApproxWorkspace& workspace
-);
-
-ApproximateCorrespondenceState advance_approximate_correspondence_state(
-    const Scalar* query,
-    const Scalar* target,
-    int query_length,
-    int target_length,
-    const Scalar* scale_data,
-    int min_matches,
-    int match_limit,
-    const ApproximateCorrespondenceState& source,
-    FastDPWorkspace& workspace
 );
 
 SupportPairMode parse_support_pair_mode(const std::string& mode);

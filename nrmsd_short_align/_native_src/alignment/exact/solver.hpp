@@ -7,12 +7,12 @@ namespace kernels {
 namespace alignment {
 namespace exact {
 
-class ExactSearch {
+class ExactAlignmentSolver {
 public:
-    using Candidate = ExactSearchCandidate;
-    using Workspace = ExactSearchWorkspace;
+    using Candidate = ExactAlignmentCandidate;
+    using Workspace = ExactAlignmentWorkspace;
 
-    ExactSearch(
+    ExactAlignmentSolver(
         const float* query,
         const float* target,
         int query_length,
@@ -26,10 +26,10 @@ public:
         double max_seconds
     );
 
-    std::pair<Alignment, SearchStatistics> run();
+    std::pair<Alignment, AlignmentSearchState> run();
 
 private:
-    static constexpr bool use_outside_in_search_ = true;
+    static constexpr bool use_outside_in_exploration_ = true;
     static constexpr bool use_gap_state_relaxation_ = true;
     static constexpr bool use_dynamic_rebasing_ = false;
 
@@ -61,17 +61,7 @@ private:
         int begin_query,
         int begin_target,
         int end_query,
-        int end_target,
-        int remaining
-    );
-    void extend_prefix_costs(
-        int parent_depth,
-        int child_depth,
-        int selected_query,
-        int selected_target,
-        int end_query,
-        int end_target,
-        int remaining
+        int end_target
     );
     void refresh_ordering_costs();
     void order_candidates(
@@ -184,7 +174,7 @@ private:
     );
 
     void evaluate_leaf();
-    void search_prefix(
+    void explore_prefix(
         int depth,
         int next_query,
         int next_target,
@@ -198,8 +188,8 @@ private:
         int last_target,
         float sse_budget
     );
-    void search_anchored_endpoints();
-    void search_anchored_prefix(
+    void explore_anchored_endpoints();
+    void explore_anchored_prefix(
         int fixed_count,
         int next_query,
         int next_target,
@@ -208,7 +198,7 @@ private:
         float remaining_slack,
         float base_sse_budget
     );
-    void search_anchored_outside_in(
+    void explore_anchored_outside_in(
         int fixed_count,
         int left_query,
         int left_target,
@@ -252,7 +242,7 @@ private:
     std::vector<ScreeningMoments>& screening_states_;
     int target_matches_ = 0;
     float incumbent_sse_budget_ = std::numeric_limits<float>::infinity();
-    SearchStatistics statistics_;
+    AlignmentSearchState state_;
 };
 
 }  // namespace exact

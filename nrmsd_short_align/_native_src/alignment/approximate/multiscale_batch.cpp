@@ -81,11 +81,11 @@ static py::dict align_approximate_cross_batch_impl(
     }
     const bool use_kabsch_lane_batch = kabsch_batch_mode == "lane";
     if (
-        execution_mode != "pair_static"
+        execution_mode != "pair_dynamic"
         && execution_mode != "target_query"
     ) {
         throw std::invalid_argument(
-            "execution_mode must be pair_static or target_query"
+            "execution_mode must be pair_dynamic or target_query"
         );
     }
     if (
@@ -232,9 +232,15 @@ static py::dict align_approximate_cross_batch_impl(
         target_token_starts, target_token_lengths,
         target_per_node_weights, target_per_node_intervals
     );
-    validate_batch_match_range(
-        scales, std::min(query_length, target_length), min_matches, match_limit
-    );
+    if (
+        scales.ndim() != 1
+        || min_matches <= 0
+        || match_limit < min_matches
+        || match_limit > std::min(query_length, target_length)
+        || scales.shape(0) <= match_limit
+    ) {
+        throw std::invalid_argument("invalid matched-cardinality range");
+    }
     if (
         !(kabsch_length_prior >= 0.0)
         || !std::isfinite(kabsch_length_prior)
@@ -345,7 +351,7 @@ static py::dict align_approximate_cross_batch_impl(
         static_cast<std::size_t>(threads)
     );
     std::vector<double> worker_active_seconds(
-        static_cast<std::size_t>(threads),
+        diagnostics ? static_cast<std::size_t>(threads) : 0,
         0.0
     );
     const auto execute_pair = [&] (
@@ -386,11 +392,11 @@ static py::dict align_approximate_cross_batch_impl(
                         ? encode_gapless_correspondence(0, 0, query_length)
                         : 0;
                     output.matched_length = query_length;
-                    output.raw_unique_count = 1;
-                    output.evaluated_pose_count = 0;
-                    output.retained_correspondence_count = 1;
-                    output.converged_correspondence_count = 1;
                     if (diagnostics) {
+                        output.raw_unique_count = 1;
+                        output.evaluated_pose_count = 0;
+                        output.retained_correspondence_count = 1;
+                        output.converged_correspondence_count = 1;
                         output.raw_kabsch_seconds =
                             std::chrono::duration<double>(
                                 std::chrono::steady_clock::now() - fit_started
@@ -548,6 +554,7 @@ static py::dict align_approximate_cross_batch_impl(
                         density_width,
                         correspondence_budget,
                         refinement_iterations,
+                        diagnostics,
                         workspace
                     );
                 } else {
@@ -597,13 +604,17 @@ static py::dict align_approximate_cross_batch_impl(
                         workspace
                     );
                 }
-                output.pose_generation_seconds = pose_generation_seconds;
+                if (diagnostics) {
+                    output.pose_generation_seconds = pose_generation_seconds;
+                }
                 write_pair(pair, output);
         } catch (...) {
             batch_outputs.write_error(pair);
         }
     };
-    const auto started = std::chrono::steady_clock::now();
+    const auto started = diagnostics
+        ? std::chrono::steady_clock::now()
+        : std::chrono::steady_clock::time_point{};
     {
         py::gil_scoped_release release;
         if (execution_mode == "target_query") {
@@ -619,77 +630,104 @@ static py::dict align_approximate_cross_batch_impl(
                     workspaces[static_cast<std::size_t>(thread_index)];
 #pragma omp for schedule(dynamic, 1)
                 for (int task_index = 0; task_index < task_count; ++task_index) {
-                    const auto task_started = std::chrono::steady_clock::now();
+                    const auto task_started = diagnostics
+                        ? std::chrono::steady_clock::now()
+                        : std::chrono::steady_clock::time_point{};
                     const TargetQueryTask& task =
                         target_tasks[static_cast<std::size_t>(task_index)];
                     for (int pair = task.begin; pair < task.end; ++pair) {
                         execute_pair(pair, workspace);
                     }
-                    worker_active_seconds[static_cast<std::size_t>(thread_index)]
-                        += std::chrono::duration<double>(
+                    if (diagnostics) {
+                        worker_active_seconds[
+                            static_cast<std::size_t>(thread_index)
+                        ] += std::chrono::duration<double>(
                             std::chrono::steady_clock::now() - task_started
                         ).count();
+                    }
                 }
             }
         } else {
-#pragma omp parallel for schedule(static) num_threads(threads) if (pair_count > 1)
-            for (int pair = 0; pair < pair_count; ++pair) {
+#pragma omp parallel num_threads(threads) if (pair_count > 1)
+            {
 #ifdef _OPENMP
                 const int thread_index = omp_get_thread_num();
 #else
                 const int thread_index = 0;
 #endif
-                execute_pair(
-                    pair,
-                    workspaces[static_cast<std::size_t>(thread_index)]
-                );
+#pragma omp for schedule(dynamic, 1)
+                for (int pair = 0; pair < pair_count; ++pair) {
+                    const auto task_started = diagnostics
+                        ? std::chrono::steady_clock::now()
+                        : std::chrono::steady_clock::time_point{};
+                    execute_pair(
+                        pair,
+                        workspaces[static_cast<std::size_t>(thread_index)]
+                    );
+                    if (diagnostics) {
+                        worker_active_seconds[
+                            static_cast<std::size_t>(thread_index)
+                        ] += std::chrono::duration<double>(
+                            std::chrono::steady_clock::now() - task_started
+                        ).count();
+                    }
+                }
             }
         }
     }
-    const double elapsed_seconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - started
-    ).count();
-    const double worker_active_total = std::accumulate(
-        worker_active_seconds.begin(),
-        worker_active_seconds.end(),
-        0.0
-    );
-    const double maximum_worker_active = worker_active_seconds.empty()
-        ? 0.0
-        : *std::max_element(
+    py::dict result = batch_outputs.result();
+    if (diagnostics) {
+        const double elapsed_seconds = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - started
+        ).count();
+        const double worker_active_total = std::accumulate(
             worker_active_seconds.begin(),
-            worker_active_seconds.end()
+            worker_active_seconds.end(),
+            0.0
         );
-    const double worker_capacity = elapsed_seconds * threads;
-    py::dict result = batch_outputs.result(
-        elapsed_seconds, pair_count, threads
-    );
-    result["execution_mode"] = execution_mode;
-    result["target_query_tasks"] = static_cast<int>(target_tasks.size());
-    result["worker_active_seconds"] = worker_active_total;
-    result["worker_capacity_seconds"] = worker_capacity;
-    result["parallel_efficiency"] = worker_capacity > 0.0
-        ? worker_active_total / worker_capacity
-        : 0.0;
-    result["max_worker_active_seconds"] = maximum_worker_active;
-    result["tail_seconds"] = std::max(
-        0.0,
-        elapsed_seconds - maximum_worker_active
-    );
-    result["support_pair_mode"] = support_pair_mode_name;
-    result["use_band"] = use_band;
-    result["pose_generator"] = pose_generator_name;
-    result["pose_ranking"] = pose_ranking_name;
-    result["pose_budget"] = pose_budget;
-    result["correspondence_budget"] = correspondence_budget;
-    result["kabsch_length_prior"] = kabsch_length_prior;
-    result["refinement_iterations"] = refinement_iterations;
-    result["refinement_quotient_mode"] = refinement_quotient_mode;
-    result["kabsch_sse_mode"] = kabsch_sse_mode;
-    result["kabsch_batch_mode"] = kabsch_batch_mode;
-    result["diagnostics"] = diagnostics;
-    result["round_audit_enabled"] = audit_reference_code_data != nullptr;
-    result["correspondence_mode"] = correspondence_mode;
+        const double maximum_worker_active = worker_active_seconds.empty()
+            ? 0.0
+            : *std::max_element(
+                worker_active_seconds.begin(),
+                worker_active_seconds.end()
+            );
+        const double worker_capacity = elapsed_seconds * threads;
+        int error_count = 0;
+        const auto status = result["status"].cast<py::array_t<std::uint8_t>>();
+        for (int pair = 0; pair < pair_count; ++pair) {
+            error_count += status.data()[pair] != 0;
+        }
+        result["elapsed_seconds"] = elapsed_seconds;
+        result["pairs_per_second"] = pair_count / elapsed_seconds;
+        result["pair_count"] = pair_count;
+        result["error_count"] = error_count;
+        result["threads"] = threads;
+        result["execution_mode"] = execution_mode;
+        result["target_query_tasks"] = static_cast<int>(target_tasks.size());
+        result["worker_active_seconds"] = worker_active_total;
+        result["worker_capacity_seconds"] = worker_capacity;
+        result["parallel_efficiency"] = worker_capacity > 0.0
+            ? worker_active_total / worker_capacity
+            : 0.0;
+        result["max_worker_active_seconds"] = maximum_worker_active;
+        result["tail_seconds"] = std::max(
+            0.0,
+            elapsed_seconds - maximum_worker_active
+        );
+        result["support_pair_mode"] = support_pair_mode_name;
+        result["use_band"] = use_band;
+        result["pose_generator"] = pose_generator_name;
+        result["pose_ranking"] = pose_ranking_name;
+        result["pose_budget"] = pose_budget;
+        result["correspondence_budget"] = correspondence_budget;
+        result["kabsch_length_prior"] = kabsch_length_prior;
+        result["refinement_iterations"] = refinement_iterations;
+        result["refinement_quotient_mode"] = refinement_quotient_mode;
+        result["kabsch_sse_mode"] = kabsch_sse_mode;
+        result["kabsch_batch_mode"] = kabsch_batch_mode;
+        result["round_audit_enabled"] = audit_reference_code_data != nullptr;
+        result["correspondence_mode"] = correspondence_mode;
+    }
     return result;
 }
 
@@ -765,59 +803,6 @@ py::dict align_approximate_cross_batch_native(
         refinement_quotient_mode, kabsch_sse_mode, kabsch_batch_mode,
         diagnostics, std::move(audit_reference_codes_object), use_band,
         execution_mode, correspondence_mode
-    );
-}
-
-py::dict align_approximate_batch_native(
-    const CoordinateArray& coordinates,
-    py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> left,
-    py::array_t<std::int32_t, py::array::c_style | py::array::forcecast> right,
-    const CoordinateArray& token_centroids,
-    const CoordinateArray& token_axes,
-    const CoordinateArray& token_descriptors,
-    const CoordinateArray& token_weights,
-    py::array_t<std::int16_t, py::array::c_style | py::array::forcecast> token_starts,
-    py::array_t<std::int16_t, py::array::c_style | py::array::forcecast> token_lengths,
-    const CoordinateArray& scales,
-    int min_matches,
-    const std::string& support_pair_mode_name,
-    const std::string& pose_generator_name,
-    const std::string& pose_ranking_name,
-    int pose_budget,
-    int density_tables,
-    int density_projections,
-    double density_width,
-    double kabsch_length_prior,
-    int correspondence_budget,
-    int refinement_iterations,
-    int num_threads,
-    const std::string& refinement_quotient_mode,
-    const std::string& kabsch_sse_mode,
-    const std::string& kabsch_batch_mode,
-    bool diagnostics,
-    py::object audit_reference_codes_object,
-    bool use_band
-) {
-    const ApproximateBatchDimensions dimensions =
-        validate_batch_coordinates_and_pairs(coordinates, left, right);
-    validate_batch_pair_indices(
-        left.data(), right.data(), dimensions.pair_count, dimensions.node_count
-    );
-    return align_approximate_cross_batch_native(
-        coordinates, coordinates, left, right,
-        token_centroids, token_centroids,
-        token_axes, token_axes,
-        token_descriptors, token_descriptors,
-        token_weights, token_weights,
-        token_starts, token_starts,
-        token_lengths, token_lengths,
-        scales, min_matches,
-        support_pair_mode_name, pose_generator_name, pose_ranking_name,
-        pose_budget, density_tables, density_projections, density_width,
-        kabsch_length_prior, correspondence_budget, refinement_iterations,
-        num_threads, refinement_quotient_mode, kabsch_sse_mode,
-        kabsch_batch_mode, diagnostics, audit_reference_codes_object, use_band,
-        "pair_static", "ordered"
     );
 }
 
